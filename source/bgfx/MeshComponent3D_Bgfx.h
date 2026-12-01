@@ -163,21 +163,6 @@ namespace Pakal
 		void watch_node(const std::string& name);
 		bool get_node_world(const std::string& name, float out[16]) const;
 
-		// Graphics thread: a node of a static model turned (a wheel that rolls, a fan, a propeller): its meshes and its
-		// children's, 'radians' about 'axis' (in the node's own frame, as the file places it) through the centre of their
-		// own box, so the file needs no pivot at the hub. Each call sets the angle from how the file has it (0: as modelled).
-		// The model is then drawn by itself (not instanced with its copies); its shadow keeps the node as modelled (a wheel
-		// casts the same shadow turned). False for a skinned model (its clips move its nodes), for a name with no meshes under
-		// it, and for a node inside (or around) another one already turned.
-		bool spin_node(const std::string& name, const float axis[3], float radians);
-		// The matrix (model space, column-major) a node of this model is drawn with now: identity while not turned. False
-		// when spin_node could not turn it
-		bool node_spin_matrix(const std::string& name, float out16[16]) const;
-		// How a submesh is drawn now: its indices in runs, in order, each with the model's matrix (spin -1) or a turned node's
-		// (render; empty when nothing of it is turned)
-		struct IndexRun { uint32_t start, count; int spin; };
-		void runs_of(size_t subIndex, std::vector<IndexRun>& out) const;
-
 		// Two-bone IK (an arm reaching for a point): after the clip's pose, the chain upper -> lower -> end is bent so 'end'
 		// reaches 'offset' (in the 'anchor' node's frame, model units), turning about the shoulder and the elbow in the plane
 		// the clip's elbow gives. A hand on the gun the other hand holds. 'weight' 0..1 blends from the clip's pose; 0 turns it
@@ -208,8 +193,7 @@ namespace Pakal
 		{
 			return m_loaded && !m_skinned && !m_attachParent && !hidden() && m_opacity >= 0.995f && m_lightmapRect[0] <= 0.0f
 				&& m_clay <= 0.0f && m_color[0] == 1.0f && m_color[1] == 1.0f && m_color[2] == 1.0f && !painted()
-				&& m_scatter.empty() && !m_shadowOnly   // (a shadow proxy casts through the cut-out program, drawn alone)
-				&& m_spins.empty();                     // (a turned node draws with a matrix of its own: spin_node)
+				&& m_scatter.empty() && !m_shadowOnly;   // (a shadow proxy casts through the cut-out program, drawn alone)
 		}
 		uint16_t instance_key() const { return m_vertexBuffer.idx; }
 		// The frame an instanced draw took it (the frame's loop then leaves it out)
@@ -584,27 +568,6 @@ namespace Pakal
 		ModelShape m_shape;                                  // its box, crown base and columns (shape), shared by its copies
 		void update_shape();                                 // m_shape's box and crown base from the bounds and submeshes
 		std::shared_ptr<const PickGeometry> m_pick;         // its triangles (set_keep_pick_geometry), shared by its copies
-		// A static model's nodes that hold meshes, for spin_node, shared by its copies. Each mesh the file places is a run
-		// of one submesh's indices (count 0 when the foliage pass reordered that submesh); a node's runs are its own meshes'
-		// and its children's, consecutive (the file's nodes are walked depth first)
-		struct NodeRange { uint32_t sub, start, count; };
-		struct NodePart
-		{
-			std::string name;
-			uint32_t first = 0, end = 0;   // its runs: NodeParts::ranges[first, end)
-			float center[3] = { 0.0f, 0.0f, 0.0f };   // the centre of its runs' box
-			float basis[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };   // its frame's axes in the model (columns, normalized)
-		};
-		struct NodeParts
-		{
-			std::vector<NodeRange> ranges;
-			std::vector<NodePart> parts;
-			std::unordered_map<std::string, size_t> byName;
-		};
-		std::shared_ptr<const NodeParts> m_nodeParts;
-		// This copy's turned nodes (spin_node): the part and the matrix it is drawn with
-		struct Spin { size_t part; float matrix[16]; };
-		std::vector<Spin> m_spins;
 		static std::shared_ptr<const Columns> build_columns(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices);
 		uint32_t m_shadowIndexCount = 0;
 		// The shadow mesh's leaf cards (one alpha-tested submesh, kept whole at High after the simplified rest): where they

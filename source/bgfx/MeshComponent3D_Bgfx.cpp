@@ -966,8 +966,6 @@ namespace Pakal
 		m_geometry = source.m_geometry;
 		m_shape = source.m_shape;
 		m_pick = source.m_pick;
-		m_nodeParts = source.m_nodeParts;
-		m_spins.clear();
 		m_subMeshes = source.m_subMeshes;
 		for (auto& sub : m_subMeshes)
 		{
@@ -1031,8 +1029,6 @@ namespace Pakal
 		}
 		m_subMeshes.clear();
 		m_geometry.reset();
-		m_nodeParts.reset();
-		m_spins.clear();
 		m_shape = ModelShape();
 		m_pbr = false;
 		m_hasTransparent = false;
@@ -1340,10 +1336,6 @@ namespace Pakal
 		uint32_t vertexCount = 0;
 		// Indices grouped by material, so every material becomes one submesh.
 		std::vector<std::vector<uint32_t>> indicesByMaterial(m_scene->mNumMaterials);
-		// A static model's meshes as placed (their material and where in its bucket) and its nodes over them (spin_node)
-		struct MeshRun { unsigned material; uint32_t offset, count; };
-		std::vector<MeshRun> meshRuns;
-		auto parts = std::make_shared<NodeParts>();
 
 		// Walks the node hierarchy. Static meshes get their node transform baked into the vertices;
 		// skinned models keep bind-pose vertices and the palette moves them.
@@ -1352,23 +1344,6 @@ namespace Pakal
 			const aiMatrix4x4 global = parent * node->mTransformation;
 			const aiMatrix3x3 normalMatrix(global);
 			const bool mirrored = global.Determinant() < 0.0f;
-			// a named node of a static model: its runs are the ones its meshes and children add now
-			size_t partIndex = SIZE_MAX;
-			if (!m_skinned && node->mName.length > 0 && !parts->byName.count(node->mName.C_Str()))
-			{
-				partIndex = parts->parts.size();
-				parts->byName.emplace(node->mName.C_Str(), partIndex);
-				NodePart part;
-				part.name = node->mName.C_Str();
-				part.first = static_cast<uint32_t>(meshRuns.size());
-				for (int c = 0; c < 3; ++c)
-				{
-					aiVector3D axis(normalMatrix[0][c], normalMatrix[1][c], normalMatrix[2][c]);
-					if (axis.Length() > 1e-8f) axis.Normalize();
-					part.basis[c * 3 + 0] = axis.x; part.basis[c * 3 + 1] = axis.y; part.basis[c * 3 + 2] = axis.z;
-				}
-				parts->parts.push_back(std::move(part));
-			}
 
 			for (unsigned int mi = 0; mi < node->mNumMeshes; ++mi)
 			{
@@ -1471,7 +1446,6 @@ namespace Pakal
 				vertexCount += mesh->mNumVertices;
 
 				auto& bucket = indicesByMaterial[mesh->mMaterialIndex];
-				const uint32_t runStart = static_cast<uint32_t>(bucket.size());
 				for (unsigned int fi = 0; fi < mesh->mNumFaces; ++fi)
 				{
 					const aiFace& face = mesh->mFaces[fi];
@@ -1486,14 +1460,12 @@ namespace Pakal
 					bucket.push_back(base + face.mIndices[flip ? 2 : 1]);
 					bucket.push_back(base + face.mIndices[flip ? 1 : 2]);
 				}
-				if (!m_skinned) meshRuns.push_back({ mesh->mMaterialIndex, runStart, static_cast<uint32_t>(bucket.size()) - runStart });
 			}
 
 			for (unsigned int ci = 0; ci < node->mNumChildren; ++ci)
 			{
 				collect(node->mChildren[ci], global);
 			}
-			if (partIndex != SIZE_MAX) parts->parts[partIndex].end = static_cast<uint32_t>(meshRuns.size());
 		};
 		collect(m_scene->mRootNode, aiMatrix4x4());
 
@@ -1800,50 +1772,6 @@ namespace Pakal
 			}
 		}
 
-
-		// The nodes spin_node can turn: each mesh's run in its material's submesh (the first one of that material: crowns
-		// split off later), none in a submesh the foliage pass reordered; each node with meshes under it, and its box's centre
-		if (!m_skinned)
-		{
-			std::vector<int> subOfMaterial(m_scene->mNumMaterials, -1);
-			std::vector<bool> reordered(m_subMeshes.size(), false);
-			for (size_t si = 0; si < m_subMeshes.size(); ++si)
-			{
-				const SubMesh& sub = m_subMeshes[si];
-				if (sub.sharesFrom < 0 && subOfMaterial[sub.material] < 0) subOfMaterial[sub.material] = int(si);
-				if (!sub.thinCounts.empty()) reordered[sub.sharesFrom >= 0 ? size_t(sub.sharesFrom) : si] = true;
-			}
-			for (const MeshRun& run : meshRuns)
-			{
-				const int si = subOfMaterial[run.material];
-				const bool kept = si >= 0 && !reordered[size_t(si)] && run.count > 0;
-				parts->ranges.push_back({ kept ? uint32_t(si) : 0u, kept ? m_subMeshes[size_t(si)].indexStart + run.offset : 0u, kept ? run.count : 0u });
-			}
-			std::vector<NodePart> kept;
-			for (NodePart& part : parts->parts)
-			{
-				float lo[3] = { 1.0e30f, 1.0e30f, 1.0e30f }, hi[3] = { -1.0e30f, -1.0e30f, -1.0e30f };
-				bool any = false;
-				for (uint32_t r = part.first; r < part.end; ++r)
-				{
-					const NodeRange& range = parts->ranges[r];
-					for (uint32_t i = range.start; i < range.start + range.count; ++i)
-					{
-						const Vertex& v = staticVertices[indices[i]];
-						const float p[3] = { v.x, v.y, v.z };
-						for (int a = 0; a < 3; ++a) { lo[a] = std::min(lo[a], p[a]); hi[a] = std::max(hi[a], p[a]); }
-						any = true;
-					}
-				}
-				if (!any) continue;
-				for (int a = 0; a < 3; ++a) part.center[a] = 0.5f * (lo[a] + hi[a]);
-				kept.push_back(std::move(part));
-			}
-			parts->parts = std::move(kept);
-			parts->byName.clear();
-			for (size_t p = 0; p < parts->parts.size(); ++p) parts->byName.emplace(parts->parts[p].name, p);
-			if (!parts->parts.empty()) m_nodeParts = std::move(parts);
-		}
 
 		// Bounds of the bind pose (before the object transform)
 		float minB[3] = { 0.0f, 0.0f, 0.0f };
@@ -3964,19 +3892,6 @@ namespace Pakal
 		// Foliage thinned with distance from the cover's focus (set_foliage_lod): the share of its leaf cards drawn, in steps
 		const int foliageStep = transparentPass ? kThinSteps : foliage_step();
 		const bool cutOn = m_fadeCut && m_opacity < 0.995f && !transparentPass;
-		// the turned nodes' matrices (spin_node): the model's times each node's turn, in the frame's cache once
-		thread_local std::vector<uint32_t> spinCaches;
-		thread_local std::vector<IndexRun> runs;
-		spinCaches.clear();
-		if (!m_skinned)
-		{
-			for (const Spin& spin : m_spins)
-			{
-				float world[16];
-				bx::mtxMul(world, spin.matrix, m_transform);   // (bx: the left one applies first)
-				spinCaches.push_back(bgfx::setTransform(world));
-			}
-		}
 
 		// A faded model draws its solid materials blended, without writing depth: a depth pass of its own first would hide
 		// whatever blended thing is behind it (a faded tree, particles, glass). A tree's crown split off at load (sharesFrom)
@@ -4051,25 +3966,6 @@ namespace Pakal
 				for (int a = 0; a < 3; ++a) lowest += std::min(m_transform[a * 4 + 1] * sub.boxMin[a], m_transform[a * 4 + 1] * sub.boxMax[a]);
 				if (lowest >= m_cutUniform[0]) continue;
 			}
-			// a turned node's indices with its own matrix (spin_node), the rest with the model's
-			if (!spinCaches.empty())
-			{
-				runs_of(size_t(drawnSub - m_subMeshes.data()), runs);
-				if (!runs.empty())
-				{
-					for (const IndexRun& run : runs)
-					{
-						bgfx::setTransform(run.spin < 0 ? transformCache : spinCaches[size_t(run.spin)], 1);
-						bgfx::setVertexBuffer(0, m_vertexBuffer);
-						bgfx::setIndexBuffer(m_indexBuffer, run.start, run.count);
-						bind_material(sub, faded, material);
-						bgfx::setState(state);
-						bgfx::submit(viewId, variant_for(program, sub), sortDepth);
-					}
-					s_passStats[transparentPass ? 2 : 1].triangles += sub.indexCount / 3;
-					continue;
-				}
-			}
 			// a far tree's leaf cards: a share of them (set_foliage_lod)
 			uint32_t drawnIndices = sub.indexCount;
 			if (!sub.thinCounts.empty() && foliageStep < kThinSteps) drawnIndices = sub.thinCounts[size_t(foliageStep)];
@@ -4112,105 +4008,6 @@ namespace Pakal
 		std::copy(giOrigin, giOrigin + 4, s_giOrigin);
 		std::copy(clouds, clouds + 4, s_clouds);
 		std::copy(lightmap, lightmap + 3, m_lightmapRect);
-	}
-
-	bool MeshComponent3D_Bgfx::spin_node(const std::string& name, const float axis[3], float radians)
-	{
-		if (m_skinned || !m_nodeParts) return false;
-		const auto found = m_nodeParts->byName.find(name);
-		if (found == m_nodeParts->byName.end()) return false;
-		const NodePart& part = m_nodeParts->parts[found->second];
-		auto spin = std::find_if(m_spins.begin(), m_spins.end(), [&](const Spin& s) { return s.part == found->second; });
-		if (spin == m_spins.end())
-		{
-			// a node inside or around one already turned: their runs overlap (which turn would its meshes take?)
-			for (const Spin& other : m_spins)
-			{
-				const NodePart& turned = m_nodeParts->parts[other.part];
-				if (part.first < turned.end && turned.first < part.end) return false;
-			}
-		}
-		// the axis in the model's frame: the node's axes (the file's rotations above it) times the one given
-		float a[3];
-		for (int r = 0; r < 3; ++r) a[r] = part.basis[r] * axis[0] + part.basis[3 + r] * axis[1] + part.basis[6 + r] * axis[2];
-		const float length = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
-		if (!(length > 1e-6f)) return false;
-		if (radians == 0.0f)
-		{
-			if (spin != m_spins.end()) m_spins.erase(spin);
-			return true;
-		}
-		if (spin == m_spins.end())
-		{
-			m_spins.push_back(Spin{ found->second, {} });
-			spin = m_spins.end() - 1;
-		}
-		for (float& v : a) v /= length;
-		// a turn about 'a' through the centre: m = T(c) R T(-c), column-major (m[column * 4 + row])
-		const float c = std::cos(radians), s = std::sin(radians), t = 1.0f - c;
-		const float R[3][3] = {   // R[row][column]
-			{ t * a[0] * a[0] + c, t * a[0] * a[1] - s * a[2], t * a[0] * a[2] + s * a[1] },
-			{ t * a[0] * a[1] + s * a[2], t * a[1] * a[1] + c, t * a[1] * a[2] - s * a[0] },
-			{ t * a[0] * a[2] - s * a[1], t * a[1] * a[2] + s * a[0], t * a[2] * a[2] + c } };
-		float* m = spin->matrix;
-		for (int col = 0; col < 3; ++col)
-		{
-			for (int row = 0; row < 3; ++row) m[col * 4 + row] = R[row][col];
-			m[col * 4 + 3] = 0.0f;
-		}
-		for (int row = 0; row < 3; ++row)
-		{
-			m[12 + row] = part.center[row] - (R[row][0] * part.center[0] + R[row][1] * part.center[1] + R[row][2] * part.center[2]);
-		}
-		m[15] = 1.0f;
-		return true;
-	}
-
-	bool MeshComponent3D_Bgfx::node_spin_matrix(const std::string& name, float out16[16]) const
-	{
-		if (m_skinned || !m_nodeParts) return false;
-		const auto found = m_nodeParts->byName.find(name);
-		if (found == m_nodeParts->byName.end()) return false;
-		for (const Spin& spin : m_spins)
-		{
-			if (spin.part == found->second)
-			{
-				std::copy(spin.matrix, spin.matrix + 16, out16);
-				return true;
-			}
-		}
-		bx::mtxIdentity(out16);
-		return true;
-	}
-
-	void MeshComponent3D_Bgfx::runs_of(size_t subIndex, std::vector<IndexRun>& out) const
-	{
-		out.clear();
-		if (m_spins.empty() || !m_nodeParts || subIndex >= m_subMeshes.size()) return;
-		for (size_t k = 0; k < m_spins.size(); ++k)
-		{
-			const NodePart& part = m_nodeParts->parts[m_spins[k].part];
-			for (uint32_t r = part.first; r < part.end; ++r)
-			{
-				const NodeRange& range = m_nodeParts->ranges[r];
-				if (range.count > 0 && range.sub == subIndex) out.push_back({ range.start, range.count, int(k) });
-			}
-		}
-		if (out.empty()) return;
-		std::sort(out.begin(), out.end(), [](const IndexRun& x, const IndexRun& y) { return x.start < y.start; });
-		// the model's own runs in the gaps (neighbouring meshes of one node merged into one draw)
-		const SubMesh& sub = m_subMeshes[subIndex];
-		std::vector<IndexRun> all;
-		uint32_t at = sub.indexStart;
-		for (const IndexRun& run : out)
-		{
-			if (run.start > at) all.push_back({ at, run.start - at, -1 });
-			if (!all.empty() && all.back().spin == run.spin && all.back().start + all.back().count == run.start) all.back().count += run.count;
-			else all.push_back(run);
-			at = run.start + run.count;
-		}
-		if (sub.indexStart + sub.indexCount > at) all.push_back({ at, sub.indexStart + sub.indexCount - at, -1 });
-		out.swap(all);
 	}
 
 	void MeshComponent3D_Bgfx::set_keep_pick_geometry(bool keep)
