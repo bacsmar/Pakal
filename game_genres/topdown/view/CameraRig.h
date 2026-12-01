@@ -59,10 +59,6 @@ namespace Pakal::TopDown
 		const Vec3& target() const { return m_target; }
 		float fov_y() const { return m_fovY; }
 		const Settings& settings() const { return m_settings; }
-		// New settings from now on (the next update uses them): a game's own camera that moves the offset itself each
-		// frame, e.g. a chase camera behind a vehicle that turns with the road (its offset the way back from the point it
-		// looks at, its own field of view)
-		void set_settings(const Settings& settings) { m_settings = settings; }
 		// The camera nearer (k < 1) or farther (k > 1) along the same direction, e.g. for a level whose world is at
 		// another scale
 		void scale_distance(float k) { m_settings.side *= k; m_settings.height *= k; m_settings.back *= k; }

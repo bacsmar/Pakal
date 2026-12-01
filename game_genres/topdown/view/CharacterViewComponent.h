@@ -45,23 +45,11 @@ namespace Pakal::TopDown
 			std::vector<std::string> fire;     // one fire cycle, looped while firing
 			std::vector<std::string> reload;   // stretched over the reload time
 			std::vector<std::string> walkFire; // the legs while walking and firing (slower than running)
-			// The legs while aiming and walking off the aim (TopDownEngine's blend by the move against the aim): sideways
-			// (Look::strafeCos) to the left and to the right (one alone: the other side plays it backwards), and backwards
-			// (Look::backpedalCos; none: walkFire played backwards)
-			std::vector<std::string> strafeLeft, strafeRight, walkFireBack;
 			// With a melee weapon in hand: standing, moving, and a swing while moving
 			std::vector<std::string> meleeIdle, meleeMove, meleeMoving;
-			// With a melee weapon in hand, past fastAbove: its run (none: meleeMove at every speed, as before). With it,
-			// meleeMove plays at walkRef and this at runRef
-			std::vector<std::string> meleeFast;
 			// Standing with a two-handed gun: a rest that holds it (the plain idle lets it hang from one hand, out of the
 			// other's reach)
 			std::vector<std::string> gunIdle;
-			// The gun held aimed over the legs of a strafe or a backpedal between shots; none: gunIdle. A gun carried across
-			// the body when it does not fire (its gunIdle a hold) names its aimed rest here
-			std::vector<std::string> aimIdle;
-			// Crouched (set_crouched): standing, moving low and dying there; none: the plain ones
-			std::vector<std::string> crouchIdle, crouchMove, crouchDeath;
 			// The steps of a special attack by name (CharacterAction, from the brain): "attack", "prepare", "explode",
 			// "backOff", "release", "spawn", "run", "pounce", "inAir", "windmill"
 			std::map<std::string, std::vector<std::string>> actions;
@@ -117,10 +105,6 @@ namespace Pakal::TopDown
 			float tint[3] = { 1.0f, 1.0f, 1.0f };
 			float walkRef = 1.5f;   // meters per second one cycle of the move clip covers
 			float runRef = 4.5f;    // ... of the fast clip
-			float walkFireRef = 0.0f;   // ... of the walkFire clip (0: walkRef)
-			float strafeRef = 0.0f;     // ... of the strafe clips (0: walkFireRef)
-			float walkFireBackRef = 0.0f;   // ... of the walkFireBack clip (0: walkFireRef)
-			float crouchRef = 0.0f;     // ... of the crouchMove clip (0: walkRef)
 			float fastAbove = 3.2f; // speed (m/s) from which the fast clip is used
 			float clipSpeedMax = 2.0f; // the legs never play faster than this (a fast mover past it slides a little)
 			// The clips that play at their own pace (hit, death, knocked down and getting up, a melee swing, standing) this much
@@ -129,11 +113,7 @@ namespace Pakal::TopDown
 			float turnSpeed = 6.2831853f;   // radians per second the body turns toward where it goes or aims
 			float minFacingSpeed = 0.4f;    // slower than this (m/s) the body keeps its facing
 			float hitCooldown = 0.6f;       // seconds between two hit reactions of the same body
-			// The hit clip this much faster again, on top of clipSpeed: a quick, sharp reaction reads as a blow, a slow one
-			// as mush (its start is snapped, never blended; its run-up is skipped with { "clip": ..., "from": seconds })
-			float hitSpeed = 1.0f;
 			float backpedalCos = 0.35f;     // walking farther than this from the aim (the cosine; ~110 degrees) walks backwards
-			float strafeCos = 0.5f;         // aiming and walking within this of square to it (the cosine; 60..120 degrees): a strafe clip
 			// When the body turns so the gun's barrel points where the shots go: "always" (clips that hold it off the body's
 			// facing), "firing" (clips that carry it down or across while not firing, and aim it along the facing when they
 			// fire), "off"
@@ -178,11 +158,6 @@ namespace Pakal::TopDown
 		void sync(float dt, float alpha = 1.0f);
 		// Debug: plays this clip whatever the actor does ("" to go back to normal)
 		void force_clip(const std::string& name) { m_forced = name; if (name.empty()) m_handsFree = false; }
-		// Crouched: the look's crouchIdle, crouchMove and crouchDeath clips stand for the idle, the move and the death ones,
-		// the gun's rest included (a two-handed gun's gunIdle: crouched, the body kneels); a melee weapon's own clips still win
-		void set_crouched(bool crouched) { m_crouched = crouched; }
-		// The pace the hit clip plays at (clipSpeed times hitSpeed)
-		static float hit_pace(const Look& look);
 		// What the hands hold hidden while a forced clip plays (a celebration with both arms up); cleared with the clip
 		void set_hands_free(bool free) { m_handsFree = free; }
 		std::unique_ptr<Pakal::MeshComponent3D_Bgfx> release_mesh();
@@ -198,13 +173,6 @@ namespace Pakal::TopDown
 		float height() const { return m_look.height; }
 		// Frozen (the player is down): the clip stops where it is
 		void freeze(bool on) { m_frozen = on; }
-		// Drawn this many meters under its floor (a mutant waiting submerged, rising out of the water: 0 again)
-		void set_sink(float meters) { m_sink = meters; }
-		float sink() const { return m_sink; }
-		// Drawn this far off where the body is (level plane, meters): only the model moves; the body, its hit boxes and its
-		// shadow's footprint stay. A game shakes the body hit during its hit-stop with it (frozen, it trembles)
-		void set_draw_offset(const Pakal::Vec2& meters) { m_drawOffset = meters; }
-		const Pakal::Vec2& draw_offset() const { return m_drawOffset; }
 		// Where a shot toward 'direction' (level plane) leaves the gun, in render space: the look's muzzle bone as the
 		// clip has it now. False when the look names none.
 		bool muzzle_point(const Pakal::Vec2& direction, float out[3]) const;
@@ -218,7 +186,6 @@ namespace Pakal::TopDown
 		std::map<int, std::unique_ptr<Pakal::MeshComponent3D_Bgfx>> m_pairMeshes;   // the twins, by weapon (0: the start gun)
 		mutable unsigned m_shots = 0;   // the shots so far (a pair fires each gun in turn)
 		float m_aimLingerLeft = 0.0f;     // seconds left of the look's aimLinger since the last shot
-		bool m_strafing = false;          // the legs play a strafe clip (the upper body holds the gun's rest)
 		float m_aimTurn = 0.0f;          // radians the body is turned so its gun's barrel points along the aim   // what the hand shows (last drawn frame): its muzzle for the shots
 		// The clips of what is in hand: its own when it has them, else the look's
 		const Clips& clips_in_hand(int weaponId) const;
@@ -236,8 +203,6 @@ namespace Pakal::TopDown
 		bool m_wasHurt = false;
 		int m_hurtClipsSeen = 0;      // an enemy's hurt clips already played
 		bool m_frozen = false;
-		float m_sink = 0.0f;
-		Pakal::Vec2 m_drawOffset{ 0.0f, 0.0f };   // (a Vec2 has no initial value of its own)
 		int m_knockStep = 0;          // 1 thrown down, 2 getting up
 		bool m_emerging = false;      // its climb out of the floor started
 		float m_knockClipLeft = 0.0f;
@@ -245,9 +210,7 @@ namespace Pakal::TopDown
 		unsigned m_swingsSeen = 0;   // the weapon's swings already shown
 		float m_attackClipSpeed = 1.0f;
 		float m_hitTimer = 0.0f;      // seconds left of the hit clip
-		float m_hitOverlayTimer = 0.0f;   // seconds left of a hit played on the upper body (a body walking on its own)
-		int m_hitClip = -1;               // the hit clip last started
-		float m_hitClipEnd = 0.0f;   // where in its clip the whole-body hit ends (seconds)
+		float m_hitOverlayTimer = 0.0f;   // seconds left of a hit played on the upper body (the player on the run)
 		float m_swingOverlayTimer = 0.0f; // ... of a melee swing played on the upper body (on the run)
 		float m_hitCooldown = 0.0f;
 		float m_boostClock = 0.0f;   // the glow of a boost pulses with it
@@ -259,7 +222,6 @@ namespace Pakal::TopDown
 		float m_actionSpeed = 1.0f;
 		float m_spanLeft = -1.0f;   // seconds until a step's clip stretch reaches its end, then it holds (-1: none)
 		std::string m_forced;
-		bool m_crouched = false;
 		std::string m_modelKey;
 		float m_loopPhase = 0.0f;
 	};

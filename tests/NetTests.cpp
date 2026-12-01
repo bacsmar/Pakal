@@ -94,16 +94,6 @@ int main(int argc, char** argv)
 		check(read_snapshot(inFirst, a, known) && read_snapshot(inSecond, b, known) && b.actors.size() == 1 && b.actors[0].name == "hero"
 			&& b.actors[0].faction == 1 && std::fabs(b.actors[0].health - 0.5f) < 0.01f && b.actors[0].action == "strike" && b.actors[0].attacking,
 			"a snapshot comes back, and a name sent once is remembered");
-		{
-			Snapshot withExtra = snapshot;
-			withExtra.actors[0].look = { 9, 8, 7 };
-			ByteWriter out;
-			write_snapshot(out, withExtra, [](uintptr_t) { return true; });
-			Snapshot back;
-			ByteReader in(out.data());
-			check(read_snapshot(in, back, known) && back.actors.size() == 1 && back.actors[0].look == std::vector<uint8_t>{ 9, 8, 7 },
-				"an actor's own game bytes go with it");
-		}
 		check(second.size() < first.size(), "a snapshot without the names is smaller");
 		check(a.actors.size() == 1 && a.actors[0].holdSteps == 0 && a.actors[0].speedScale == 1.0f, "... an actor neither held nor slowed sends no extras");
 		// a held, slowed actor: its hold and its speed's scale come back (the extras)
@@ -203,20 +193,6 @@ int main(int argc, char** argv)
 			std::this_thread::sleep_for(std::chrono::milliseconds(2));
 		}
 		check(wears, "a player's command wears an item on the server, and its snapshots show it worn");
-
-		// an event of the server's game reaches every player, once its drawing gets to the event's step
-		server.server().broadcast({ 4, 2 });
-		std::vector<GameEvent> events;
-		for (int i = 0; i < 120 && events.empty(); ++i)
-		{
-			server.step();
-			one.poll(Dungeon::DungeonServer::kStep);
-			two.poll(Dungeon::DungeonServer::kStep);
-			for (auto& event : one.take_events()) events.push_back(std::move(event));
-			std::this_thread::sleep_for(std::chrono::milliseconds(2));
-		}
-		check(events.size() == 1 && events[0].data == std::vector<uint8_t>{ 4, 2 } && one.render_step() >= events[0].step,
-			"a server's event comes to a player when its drawing reaches the event's step");
 
 		two.close();
 		for (int i = 0; i < 60 && server.server().clients() > 1; ++i)

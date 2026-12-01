@@ -147,11 +147,6 @@ namespace Pakal::TopDown
 		bool move_level_object(const std::string& key, const Pakal::Vec2& at, float height, float yaw = 0.0f);
 		// Graphics thread: the object back where place_level put it
 		bool reset_level_object(const std::string& key);
-		// Graphics thread: a node of an object's model turned (a vehicle's wheels rolling, a fan), as
-		// MeshComponent3D_Bgfx::spin_node: 'radians' about 'axis' (in the node's own frame) through the centre of the node's
-		// box, from how the model has it. Cheap enough to call each frame, as move_level_object. False when no object has
-		// that key or its model cannot turn that node (no such node with meshes, a skinned model).
-		bool spin_level_object_node(const std::string& key, const std::string& node, const float axis[3], float radians);
 		// Graphics thread: a new object among the last place_level's (a pickup dropped, a thing thrown in): its model (a path
 		// the level's folder starts) at the game's point, height and turn (as move_level_object), 'scale' times its size; then
 		// set_level_object, move_level_object and reset_level_object take it by its key. False when the key is taken or the

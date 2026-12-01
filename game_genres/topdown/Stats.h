@@ -4,7 +4,7 @@
 // Purpose: An actor's numbers that things change for a while: a stat is (base + the added amounts) times
 //          the factors of its modifiers. A boost adds a modifier and takes it away when it ends; one with
 //          its own duration runs out by itself. TopDown's components read the factors in Stat (speed,
-//          damage, defence, reload, bloom); a game names its own.
+//          damage, defence); a game names its own.
 ///////////////////////////////////////////////////////////////////////////////////////////////////////
 
 #pragma once
@@ -24,8 +24,6 @@ namespace Pakal::TopDown
 		inline const std::string speed = "speed";       // times the run speed of the weapon in hand
 		inline const std::string damage = "damage";     // times the damage of the actor's weapons
 		inline const std::string defence = "defence";   // the damage the actor takes is divided by it
-		inline const std::string reload = "reload";     // the reload time is divided by it (2: twice as fast)
-		inline const std::string bloom = "bloom";       // times how much each shot widens a gun's spread (GunRules bloom)
 	}
 
 	class Stats

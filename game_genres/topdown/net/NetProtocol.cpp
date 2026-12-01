@@ -116,9 +116,9 @@ namespace Pakal::TopDown::Net
 			const bool withName = !named || !named(a.id);
 			uint8_t flags = (withName ? Named : 0) | (a.dead ? Dead : 0) | (a.attacking ? Attacking : 0) | (a.hurt ? Hurt : 0)
 				| (a.special ? Special : 0) | (a.health >= 0.0f ? HasHealth : 0) | (!a.action.empty() ? HasAction : 0);
-			// (the extras, a byte of their own flags: held, a speed scale, the game's look; most actors have none)
+			// (the extras, a byte of their own flags: held, a speed scale; most actors have none)
 			const bool scaled = std::fabs(a.speedScale - 1.0f) > 0.005f;
-			const uint8_t extras = (a.holdSteps > 0 ? 1 : 0) | (scaled ? 2 : 0) | (!a.look.empty() ? 4 : 0);
+			const uint8_t extras = (a.holdSteps > 0 ? 1 : 0) | (scaled ? 2 : 0);
 			if (extras) flags |= HasExtras;
 			out.varuint(a.id);
 			out.u8(flags);
@@ -145,7 +145,6 @@ namespace Pakal::TopDown::Net
 				out.u8(extras);
 				if (extras & 1) out.u8(a.holdSteps);
 				if (extras & 2) out.u8(static_cast<uint8_t>(std::clamp(std::lround(a.speedScale * 100.0f), 0L, 255L)));
-				if (extras & 4) out.bytes(a.look);
 			}
 		}
 		out.bytes(snapshot.own);
@@ -201,7 +200,6 @@ namespace Pakal::TopDown::Net
 				const uint8_t extras = in.u8();
 				if (extras & 1) a.holdSteps = in.u8();
 				if (extras & 2) a.speedScale = static_cast<float>(in.u8()) / 100.0f;
-				if (extras & 4) a.look = in.bytes();
 			}
 			snapshot.actors.push_back(std::move(a));
 		}

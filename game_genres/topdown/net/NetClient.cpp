@@ -15,11 +15,9 @@ namespace Pakal::TopDown::Net
 		const size_t kRedundantInputs = 4;   // each input message carries the last four
 	}
 
-	bool NetClient::connect(const std::string& host, uint16_t port, const std::string& name, std::vector<uint8_t> info)
+	bool NetClient::connect(const std::string& host, uint16_t port, const std::string& name)
 	{
 		m_name = name;
-		m_info = std::move(info);
-		m_events.clear();
 		m_helloSent = m_welcomed = false;
 		m_refused.clear();
 		return m_host.connect(host, port, 2);
@@ -56,14 +54,6 @@ namespace Pakal::TopDown::Net
 				m_refused = in.string();
 				LOG_WARNING("[NetClient] refused: %s", m_refused.c_str());
 			}
-			else if (type == Message::Event && m_welcomed)
-			{
-				in.u8();
-				GameEvent received;
-				received.step = in.u32();
-				received.data = in.bytes();
-				if (in.ok()) m_events.push_back(std::move(received));
-			}
 			else if (type == Message::Snapshot && m_welcomed)
 			{
 				Snapshot snapshot;
@@ -82,7 +72,6 @@ namespace Pakal::TopDown::Net
 			hello.u8(static_cast<uint8_t>(Message::Hello));
 			hello.u32(kProtocolVersion);
 			hello.string(m_name);
-			hello.bytes(m_info);
 			m_host.send(0, kReliableChannel, hello.data(), true);
 			m_host.flush();
 			m_helloSent = true;
@@ -92,19 +81,6 @@ namespace Pakal::TopDown::Net
 			m_buffer.advance(seconds * static_cast<float>(m_welcome.stepHz));
 			m_buffer.sample(m_drawn);
 		}
-	}
-
-	std::vector<GameEvent> NetClient::take_events()
-	{
-		// the ones whose step the drawing has reached (all of them before it draws: they are of the world it is joining)
-		std::vector<GameEvent> due;
-		const double drawn = m_buffer.render_step();
-		while (!m_events.empty() && (drawn < 0.0 || static_cast<double>(m_events.front().step) <= drawn))
-		{
-			due.push_back(std::move(m_events.front()));
-			m_events.pop_front();
-		}
-		return due;
 	}
 
 	void NetClient::send_command(const std::vector<uint8_t>& data)

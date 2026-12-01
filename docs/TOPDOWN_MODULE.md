@@ -129,17 +129,11 @@ walls, collision polygons and walkable grid from its `LevelDocument`, on the gam
 What the genre's parts do comes from fields a game sets, with neutral defaults: a gun's muzzle (`muzzleForward`,
 `muzzleSide`, `muzzleHeight`) and fire pose (`fireClipSeconds`); a melee weapon's trapezoid (`nearHalfWidth`,
 `farHalfWidth`), `height` and `clipSeconds`; a barricade's `repairReach`; an escort's `waitDistance` and `pointReach`;
-`HealthComponent::hurtFlashSeconds`; a character look's `turnSpeed`, `minFacingSpeed`, `hitCooldown`, `hitSpeed` (the hit
-clip this much faster on top of `clipSpeed`; its start is snapped, and `{ "clip": ..., "from": s }` skips its run-up), `backpedalCos`,
+`HealthComponent::hurtFlashSeconds`; a character look's `turnSpeed`, `minFacingSpeed`, `hitCooldown`, `backpedalCos`,
 `knockDownAbove`, `aimAlign` (when the body turns so the gun's barrel points along the aim: `"always"`, `"firing"` for
 clips that carry the gun across the body until it fires, `"off"`) and `aimLinger` (seconds the legs keep `walkFire` after
 the last shot) (its visuals' JSON); and `EffectsSystem::Settings` (which prop effect a name is, the lasting effects'
 seconds and rates, the blood's color).
-
-`CharacterViewComponent::set_draw_offset(meters)` draws the model that far off its body on the level plane. The body, its
-hit boxes and its shadow's footprint stay where they are. A game shakes a body that was hit during its hit-stop with it:
-the body is frozen (`freeze(true)`) and the model trembles, for example `x = sin(t * 120) * 2%` of its height, fading over
-0.12 s on real time.
 
 ## Views
 
@@ -165,11 +159,9 @@ the camera), `SceneLook` (the light and the picture of a scene, from a level's `
 (`lighting.shadows.clouds`) and the bloom (`post.bloom`) are drawn at the Extreme quality only, docs/ANDROID.md), `LevelRuntime` (what a
 level state does around its game: the camera and the input, models as instances of prototypes in an `AssetCache`, the
 scenery and the look, each character's animated model, the fixed steps and the views drawn between them, and letting it all
-go on the graphics thread; the brawler and the dungeon are built on it; a look's `held` mesh goes in its hand; `LevelScenery::shadowProxy` gives trees a shadow proxy, docs/SHADOW_PROXIES.md, and `LevelScenery::grass` draws a level's grass models as one field of GPU grass, docs/GRASS.md; an object added among the level's (`add_level_object`) moves with `move_level_object`, and `spin_level_object_node` turns a node of its model each frame, a vehicle's wheels or a fan, `MeshComponent3D_Bgfx::spin_node`: about the node's own box's centre, so the file needs no pivot at the hub), `UiPanel` (the engine's too, `ui/UiPanel.h`, `Pakal::UiPanel`: a
+go on the graphics thread; the brawler and the dungeon are built on it; a look's `held` mesh goes in its hand; `LevelScenery::shadowProxy` gives trees a shadow proxy, docs/SHADOW_PROXIES.md, and `LevelScenery::grass` draws a level's grass models as one field of GPU grass, docs/GRASS.md), `UiPanel` (the engine's too, `ui/UiPanel.h`, `Pakal::UiPanel`: a
 game's interface of one RmlUi document: text, bars, style properties and classes by element id, and the buttons pressed
-on it, and what was dragged onto what: `drops`, for an element styled `drag: clone`; a screen's view model is
-`UiModel`, `ui/UiModel.h`, `Pakal::UiModel`: the variables a document binds to, sent only when they change, and the
-commands its data events send, taken on the game's thread: MVVM, no markup built in C++),
+on it),
 `LevelObjects` (a level document's objects by key: each one's model from its prefab or its own mesh, and for one with
 components a prop actor made with the `ComponentSchema`; brought in line with an edited document object by object;
 `LevelPlacement.h` places them), `LevelEditPanel` (the running level's editor: an ImGui panel over its document and `LevelEditor`, picking and dragging

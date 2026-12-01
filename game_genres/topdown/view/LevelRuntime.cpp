@@ -475,13 +475,6 @@ namespace Pakal::TopDown
 		return true;
 	}
 
-	bool LevelRuntime::spin_level_object_node(const std::string& key, const std::string& node, const float axis[3], float radians)
-	{
-		const auto found = m_levelObjects.find(key);
-		if (found == m_levelObjects.end() || found->second.scenery >= m_scenery.size()) return false;
-		return m_scenery[found->second.scenery]->spin_node(node, axis, radians);
-	}
-
 	bool LevelRuntime::reset_level_object(const std::string& key)
 	{
 		const auto found = m_levelObjects.find(key);

@@ -149,18 +149,10 @@ namespace Pakal::TopDown
 			out.fire = clip_list(clips.value("fire", nlohmann::json()), out.fire, out.ranges);
 			out.reload = clip_list(clips.value("reload", nlohmann::json()), out.reload, out.ranges);
 			out.walkFire = clip_list(clips.value("walkFire", nlohmann::json()), out.walkFire, out.ranges);
-			out.strafeLeft = clip_list(clips.value("strafeLeft", nlohmann::json()), out.strafeLeft, out.ranges);
-			out.strafeRight = clip_list(clips.value("strafeRight", nlohmann::json()), out.strafeRight, out.ranges);
-			out.walkFireBack = clip_list(clips.value("walkFireBack", nlohmann::json()), out.walkFireBack, out.ranges);
-			out.crouchIdle = clip_list(clips.value("crouchIdle", nlohmann::json()), out.crouchIdle, out.ranges);
-			out.crouchMove = clip_list(clips.value("crouchMove", nlohmann::json()), out.crouchMove, out.ranges);
-			out.crouchDeath = clip_list(clips.value("crouchDeath", nlohmann::json()), out.crouchDeath, out.ranges);
 			out.meleeIdle = clip_list(clips.value("meleeIdle", nlohmann::json()), out.meleeIdle, out.ranges);
 			out.gunIdle = clip_list(clips.value("gunIdle", nlohmann::json()), out.gunIdle, out.ranges);
-			out.aimIdle = clip_list(clips.value("aimIdle", nlohmann::json()), out.aimIdle, out.ranges);
 			out.meleeMove = clip_list(clips.value("meleeMove", nlohmann::json()), out.meleeMove, out.ranges);
 			out.meleeMoving = clip_list(clips.value("meleeMoving", nlohmann::json()), out.meleeMoving, out.ranges);
-			out.meleeFast = clip_list(clips.value("meleeFast", nlohmann::json()), out.meleeFast, out.ranges);
 			if (clips.contains("actions") && clips["actions"].is_object())
 			{
 				for (auto it = clips["actions"].begin(); it != clips["actions"].end(); ++it)
@@ -248,19 +240,13 @@ namespace Pakal::TopDown
 		}
 		look.walkRef = json.value("walkRef", look.walkRef);
 		look.runRef = json.value("runRef", look.runRef);
-		look.walkFireRef = json.value("walkFireRef", look.walkFireRef);
-		look.crouchRef = json.value("crouchRef", look.crouchRef);
-		look.strafeRef = json.value("strafeRef", look.strafeRef);
-		look.walkFireBackRef = json.value("walkFireBackRef", look.walkFireBackRef);
 		look.clipSpeedMax = json.value("clipSpeedMax", look.clipSpeedMax);
 		look.clipSpeed = std::max(0.05f, json.value("clipSpeed", look.clipSpeed));
 		look.fastAbove = json.value("fastAbove", look.fastAbove);
 		look.turnSpeed = json.value("turnSpeed", look.turnSpeed);
 		look.minFacingSpeed = json.value("minFacingSpeed", look.minFacingSpeed);
 		look.hitCooldown = json.value("hitCooldown", look.hitCooldown);
-		look.hitSpeed = std::max(0.05f, json.value("hitSpeed", look.hitSpeed));
 		look.backpedalCos = json.value("backpedalCos", look.backpedalCos);
-		look.strafeCos = json.value("strafeCos", look.strafeCos);
 		look.aimAlign = json.value("aimAlign", look.aimAlign);
 		look.aimLinger = json.value("aimLinger", look.aimLinger);
 		look.knockDownAbove = json.value("knockDownAbove", look.knockDownAbove);
@@ -335,11 +321,6 @@ namespace Pakal::TopDown
 	}
 
 	CharacterViewComponent::~CharacterViewComponent() = default;
-
-	float CharacterViewComponent::hit_pace(const Look& look)
-	{
-		return look.clipSpeed * look.hitSpeed;
-	}
 
 
 	std::unique_ptr<Pakal::MeshComponent3D_Bgfx> CharacterViewComponent::release_mesh()
@@ -500,7 +481,6 @@ namespace Pakal::TopDown
 			attacking = weapon && (weapon->firing() || weapon->swinging());
 			firingGun = weapon && weapon->firing() && !weapon->swinging();
 			m_aimLingerLeft = firingGun ? m_look.aimLinger : std::max(0.0f, m_aimLingerLeft - dt);
-			m_strafing = false;
 			// a new swing by its count: with the attack held the next one starts before the last stops showing
 			swingStarted = weapon && weapon->swings() != m_swingsSeen;
 			m_swingsSeen = weapon ? weapon->swings() : 0;
@@ -510,8 +490,6 @@ namespace Pakal::TopDown
 				if (consumable->melee() && consumable->active()) meleeId = consumable->active()->id;
 				else if (consumable->firearm() && consumable->active()) lentGunId = consumable->active()->id;
 			}
-			// a melee weapon carried in the gun's place swings as a lent one does, with the base weapon's model and clips
-			if (meleeId == 0 && lentGunId == 0 && weapon && weapon->base_melee()) meleeId = m_baseWeapon;
 			if (control) m_moving = control->moving();
 			if (hurt) { r = 1.6f; g = 0.4f; b = 0.4f; } // the player flashes red (IsFlashRedHurt)
 			else if (const ConsumableComponent* boost = self.get<ConsumableComponent>())
@@ -544,52 +522,30 @@ namespace Pakal::TopDown
 			newHit = hurtClips != m_hurtClipsSeen;
 			m_hurtClipsSeen = hurtClips;
 		}
-		// A body that walks on its own (not pushed back) takes a hit on the upper body only: the legs keep walking or running
-		// (a full-body clip while the body still moved slid it along the floor; the original and its Unity port kept the
-		// legs). A body pushed back, or one standing, takes it whole. Needs the look's 'overlayRoot' in the model.
-		const bool walking = m_moving && !knocked && !dead;
-		const bool upperBody = m_mesh->has_node(m_look.overlayRoot);
-		// A short push back (not a fall) staggers with the hit clip, the whole body: the legs do not walk while it is shoved
-		const bool shoved = knockStarted && knockLeft < m_look.knockDownAbove && !dead;
-		if ((newHit || shoved) && !dead && (m_hitCooldown <= 0.0f || shoved) && !clips.hit.empty())
+		if (newHit && !dead && m_hitCooldown <= 0.0f && !clips.hit.empty())
 		{
 			for (const auto& name : clips.hit)
 			{
 				const int index = m_mesh->find_animation(name);
 				if (index < 0) continue;
-				m_hitClip = index;
-				if (walking && upperBody && !shoved)
+				if (player && m_moving)
 				{
+					// the player hit on the run: the reaction on the upper body only, the legs keep running (a full-body clip
+					// while the body still moves slid it along the floor; the original and its Unity port kept the legs)
 					const float length = static_cast<float>(m_mesh->get_clip_length_seconds(index));
-					m_mesh->play_overlay(index, m_look.overlayRoot, false, hit_pace(m_look));
-					m_hitOverlayTimer = length / hit_pace(m_look);
-					m_hitTimer = 0.0f;
+					m_mesh->play_overlay(index, m_look.overlayRoot, false, m_look.clipSpeed);
+					m_hitOverlayTimer = length / m_look.clipSpeed;
 					m_hitCooldown = m_look.hitCooldown + m_hitOverlayTimer;
 				}
 				else
 				{
 					const auto span = clip_span(clips, name, m_mesh->get_clip_length_seconds(index));
 					m_mesh->play_animation(index, false, span.first);
-					m_hitClipEnd = static_cast<float>(span.second);
-					m_hitTimer = static_cast<float>(span.second - span.first) / hit_pace(m_look);
+					m_hitTimer = static_cast<float>(span.second - span.first) / m_look.clipSpeed;
 					m_hitCooldown = m_look.hitCooldown + m_hitTimer;
 				}
 				break;
 			}
-		}
-		else if (m_hitTimer > 0.0f && walking && upperBody && m_hitClip >= 0)
-		{
-			// hit standing, it walks off before the clip ends: the rest of the reaction moves to the upper body
-			// (where the whole-body clip is now: its span's end less what is left of it, at the clips' pace)
-			m_mesh->play_overlay(m_hitClip, m_look.overlayRoot, false, hit_pace(m_look), std::max(0.0f, m_hitClipEnd - m_hitTimer * hit_pace(m_look)));
-			m_hitOverlayTimer = m_hitTimer;
-			m_hitTimer = 0.0f;
-		}
-		// an enemy's upper-body hit gives way to what takes the whole body (death, a fall, a special step, climbing out)
-		if (!player && m_hitOverlayTimer > 0.0f && (dead || knocked || action || emergeLeft > 0.0f))
-		{
-			m_mesh->stop_overlay();
-			m_hitOverlayTimer = 0.0f;
 		}
 
 		// A swing shows as it starts; one that starts while the last is less than half shown waits for that half (with the
@@ -633,7 +589,7 @@ namespace Pakal::TopDown
 		}
 
 		// The body kicks back from each shot, against the way it aims
-		Pakal::Vec2 shown = drawn + m_drawOffset;   // (a hit's tremble: only the model moves)
+		Pakal::Vec2 shown = drawn;
 		if (player)
 		{
 			const WeaponPose* gun = self.get<WeaponPose>();
@@ -649,7 +605,7 @@ namespace Pakal::TopDown
 		const float scale = height > 0.001f ? m_look.height / height : 1.0f;
 		// the soles on the floor as it is drawn there (a model's lowest point may be under its origin, and the asphalt is
 		// drawn under the sidewalks)
-		const float floor = (s_floor ? s_floor(shown) : 0.0f) - lo[1] * scale - m_sink;
+		const float floor = (s_floor ? s_floor(shown) : 0.0f) - lo[1] * scale;
 		m_mesh->set_position(shown.x, floor + raised + lift - sink * m_look.height * 0.5f, -shown.y);
 		m_mesh->set_rotation(tumble, self.yaw + m_aimTurn, 0.0f);
 		m_mesh->set_scale(burst ? 0.0f : scale);
@@ -722,7 +678,7 @@ namespace Pakal::TopDown
 		{
 			// the death clip once (its stretch, when the look gives one: it then holds the stretch's last frame)
 			m_knockStep = 0;
-			for (const auto& name : m_crouched && !clips.crouchDeath.empty() ? clips.crouchDeath : clips.death)
+			for (const auto& name : clips.death)
 			{
 				const int index = m_mesh->find_animation(name);
 				if (index < 0) continue;
@@ -786,8 +742,7 @@ namespace Pakal::TopDown
 		}
 		else if (m_hitTimer > 0.0f)
 		{
-			// the hit clip plays out (it was started above), at its own pace
-			clipSpeed = hit_pace(m_look);
+			// the hit clip plays out (it was started above)
 		}
 		else if (player && meleeId != 0 && !clips.melee.empty() && !upperSwing && (swingStarted || m_wasSwingClip))
 		{
@@ -833,43 +788,22 @@ namespace Pakal::TopDown
 		else if (m_moving)
 		{
 			// The player walks while firing (the legs of the walk clip) and runs otherwise; with a melee weapon it has
-			// its own walk and run (meleeMove; meleeFast past fastAbove, when the look has one)
-			const bool low = m_crouched && !clips.crouchMove.empty();
-			const bool aiming = player && (firingGun || m_aimLingerLeft > 0.0f) && !clips.walkFire.empty();
-			// The step against the facing (where it aims): ahead, sideways (left or right) or backwards
-			const PlayerControlComponent* control = player ? self.get<PlayerControlComponent>() : nullptr;
-			const float length = step.Length();
-			const Pakal::Vec2 facing = control ? control->facing() : Pakal::Vec2(0.0f, 0.0f);
-			const float ahead = length > 1e-5f ? Pakal::dot(step, facing) / length : 1.0f;
-			const bool right = Pakal::dot(step, Pakal::Vec2(facing.y, -facing.x)) > 0.0f;   // (the facing's right, x east y north)
-			const bool gunLegs = aiming && meleeId == 0 && !low && control && length > 1e-5f;
-			const bool hasStrafe = !clips.strafeLeft.empty() || !clips.strafeRight.empty();
-			const bool sideways = gunLegs && hasStrafe && std::abs(ahead) < m_look.strafeCos;
-			const bool backwards = !sideways && control && length > 1e-5f && ahead < -m_look.backpedalCos;
-			const bool ownBack = backwards && gunLegs && !clips.walkFireBack.empty();
-			m_strafing = sideways || ownBack;   // (the upper body holds the gun aimed)
-			// the side's own clip, else the other side's played backwards
-			const std::vector<std::string>& side = right ? (clips.strafeRight.empty() ? clips.strafeLeft : clips.strafeRight)
-				: (clips.strafeLeft.empty() ? clips.strafeRight : clips.strafeLeft);
-			const bool sideReversed = right ? clips.strafeRight.empty() : clips.strafeLeft.empty();
-			const bool meleeLegs = player && meleeId != 0 && !clips.meleeMove.empty();
-			const bool meleeSplit = meleeLegs && !clips.meleeFast.empty();   // (a walk and a run of its own: each its reference)
-			const auto& legs = meleeSplit && fast ? clips.meleeFast
-				: meleeLegs ? clips.meleeMove
-				: (low ? clips.crouchMove
-				: (sideways ? side
-				: (ownBack ? clips.walkFireBack
-				: (aiming ? clips.walkFire : (fast ? clips.fast : clips.move)))));
+			// its own run
+			const auto& legs = player && meleeId != 0 && !clips.meleeMove.empty() ? clips.meleeMove
+				: (player && (firingGun || m_aimLingerLeft > 0.0f) && !clips.walkFire.empty() ? clips.walkFire : (fast ? clips.fast : clips.move));
 			play_clip(*m_mesh, legs, true, m_loopPhase);
-			const float fireRef = m_look.walkFireRef > 0.0f ? m_look.walkFireRef : m_look.walkRef;
-			const float reference = meleeSplit ? (&legs == &clips.meleeFast ? m_look.runRef : m_look.walkRef)
-				: low ? (m_look.crouchRef > 0.0f ? m_look.crouchRef : m_look.walkRef)
-				: sideways ? (m_look.strafeRef > 0.0f ? m_look.strafeRef : fireRef)
-				: ownBack ? (m_look.walkFireBackRef > 0.0f ? m_look.walkFireBackRef : fireRef)
-				: &legs == &clips.walkFire ? fireRef : (fast ? m_look.runRef : m_look.walkRef);
+			const float reference = &legs == &clips.walkFire ? m_look.walkRef : (fast ? m_look.runRef : m_look.walkRef);
 			clipSpeed = std::clamp(m_speed / reference, 0.6f, std::max(0.6f, m_look.clipSpeedMax));
-			// a side borrowed from the other, or walking away from the aim (backpedalling) with no clip of its own: backwards
-			if ((sideways && sideReversed) || (backwards && !ownBack)) clipSpeed = -clipSpeed;
+			// The player walking away from where it aims (backpedalling): the legs play backwards
+			if (player)
+			{
+				const PlayerControlComponent* control = self.get<PlayerControlComponent>();
+				const float length = step.Length();
+				if (control && length > 1e-5f && Pakal::dot(step, control->facing()) < -m_look.backpedalCos * length)
+				{
+					clipSpeed = -clipSpeed;
+				}
+			}
 		}
 		else
 		{
@@ -881,7 +815,7 @@ namespace Pakal::TopDown
 				: (m_look.hasHeld ? &m_look.held : nullptr);
 			const bool twoHanded = player && rest && (rest->twoHanded || rest->hasClips) && !clips.gunIdle.empty();
 			play_clip(*m_mesh, player && meleeId != 0 && !clips.meleeIdle.empty() ? clips.meleeIdle
-				: (m_crouched && !clips.crouchIdle.empty() ? clips.crouchIdle : (twoHanded ? clips.gunIdle : clips.idle)), true, m_loopPhase);
+				: (twoHanded ? clips.gunIdle : clips.idle), true, m_loopPhase);
 		}
 		m_mesh->set_animation_speed(m_frozen ? 0.0f : clipSpeed);
 
@@ -920,13 +854,6 @@ namespace Pakal::TopDown
 			{
 				const float cycle = std::max(0.05f, weapon->cycle_seconds());
 				m_mesh->play_overlay(fireClip, m_look.overlayRoot, true, static_cast<float>(m_mesh->get_clip_length_seconds(fireClip) / cycle));
-			}
-			else if (m_strafing && find(clips.aimIdle.empty() ? clips.gunIdle : clips.aimIdle) >= 0)
-			{
-				// strafing between shots: the upper body holds the gun aimed (its aimed rest, else the gun's rest) over the
-				// strafing legs
-				const int rest = find(clips.aimIdle.empty() ? clips.gunIdle : clips.aimIdle);
-				if (m_mesh->get_overlay() != rest || !m_mesh->overlay_playing()) m_mesh->play_overlay(rest, m_look.overlayRoot, true, 1.0f);
 			}
 			else
 			{

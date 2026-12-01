@@ -32,14 +32,6 @@ namespace Pakal::TopDown::Net
 			std::function<void(ByteWriter& out, const Actor& character)> own;
 			// A command of this player (NetClient::send_command): the game reads its bytes
 			std::function<void(Actor& character, ByteReader& in)> command;
-			// Instead of 'join', when the game wants what the client said about its player (NetClient::connect's 'info':
-			// its hero, its gear)
-			std::function<Actor*(uint32_t peer, const std::string& name, const std::vector<uint8_t>& info)> joinWith;
-			// Which actors go in the snapshots (all when unset): a game whose clients build the still world themselves
-			// (a level's props) leaves those out and tells their changes as events
-			std::function<bool(const Actor& actor)> replicate;
-			// The game's own bytes about how an actor looks (ActorState::look)
-			std::function<void(ByteWriter& out, const Actor& actor)> look;
 		};
 
 		// 'game': what the client needs to build the world as the server did (a seed); the step rate and snapshots every
@@ -57,10 +49,6 @@ namespace Pakal::TopDown::Net
 		void fill_inputs(std::vector<PlayerInput>& inputs);
 		// After the game's step: a snapshot to each client when it is time
 		void end_step(uint32_t step);
-		// Something that happened in this step, the game's bytes, to every client that joined (or to one), reliably, in
-		// order. A client plays it when its drawing reaches the step (NetClient::take_events).
-		void broadcast(const std::vector<uint8_t>& data);
-		void send_event(uint32_t peer, const std::vector<uint8_t>& data);
 
 		size_t clients() const { return m_clients.size(); }
 		uint32_t snapshots_sent() const { return m_snapshotsSent; }
@@ -89,6 +77,5 @@ namespace Pakal::TopDown::Net
 		NetHost m_host;
 		std::vector<Client> m_clients;
 		uint32_t m_snapshotsSent = 0;
-		uint32_t m_lastStep = 0;   // the step last ended: events now are of the next one
 	};
 }
