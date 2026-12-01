@@ -62,8 +62,6 @@ namespace Pakal::TopDown
 			std::vector<std::string> aimIdle;
 			// Crouched (set_crouched): standing, moving low and dying there; none: the plain ones
 			std::vector<std::string> crouchIdle, crouchMove, crouchDeath;
-			// In the water (set_water): swimming (still, moving, dying) and wading deep (moving); none: the plain ones
-			std::vector<std::string> swimIdle, swimMove, swimDeath, wadeMove;
 			// The steps of a special attack by name (CharacterAction, from the brain): "attack", "prepare", "explode",
 			// "backOff", "release", "spawn", "run", "pounce", "inAir", "windmill"
 			std::map<std::string, std::vector<std::string>> actions;
@@ -123,8 +121,6 @@ namespace Pakal::TopDown
 			float strafeRef = 0.0f;     // ... of the strafe clips (0: walkFireRef)
 			float walkFireBackRef = 0.0f;   // ... of the walkFireBack clip (0: walkFireRef)
 			float crouchRef = 0.0f;     // ... of the crouchMove clip (0: walkRef)
-			float swimRef = 0.0f;       // ... of the swimMove clip (0: walkRef)
-			float wadeRef = 0.0f;       // ... of the wadeMove clip (0: walkRef)
 			float fastAbove = 3.2f; // speed (m/s) from which the fast clip is used
 			float clipSpeedMax = 2.0f; // the legs never play faster than this (a fast mover past it slides a little)
 			// The clips that play at their own pace (hit, death, knocked down and getting up, a melee swing, standing) this much
@@ -185,18 +181,6 @@ namespace Pakal::TopDown
 		// Crouched: the look's crouchIdle, crouchMove and crouchDeath clips stand for the idle, the move and the death ones,
 		// the gun's rest included (a two-handed gun's gunIdle: crouched, the body kneels); a melee weapon's own clips still win
 		void set_crouched(bool crouched) { m_crouched = crouched; }
-		// Where the character stands in water, as the game measures its depth: out of it (or shallow), wading deep, or
-		// swimming. Wading deep, the look's wadeMove is its move; swimming, swimIdle, swimMove and swimDeath stand for the
-		// idle, the move and the death, over a melee weapon's own and the crouch's. Its legs never strafe in the water.
-		enum class Water { None, Wade, Swim };
-		void set_water(Water water) { m_water = water; }
-		Water water() const { return m_water; }
-		// The clip list the water gives for a role (0 idle, 1 move, 2 death), or null when the plain choice stands (out of
-		// the water, or the look has no clip of its own for it)
-		enum class Role { Idle, Move, Death };
-		static const std::vector<std::string>* water_clips(const Clips& clips, Water water, Role role);
-		// ... and the speed (m/s) one cycle of it covers (the look's swimRef or wadeRef, else walkRef)
-		static float water_ref(const Look& look, Water water);
 		// The pace the hit clip plays at (clipSpeed times hitSpeed)
 		static float hit_pace(const Look& look);
 		// What the hands hold hidden while a forced clip plays (a celebration with both arms up); cleared with the clip
@@ -276,7 +260,6 @@ namespace Pakal::TopDown
 		float m_spanLeft = -1.0f;   // seconds until a step's clip stretch reaches its end, then it holds (-1: none)
 		std::string m_forced;
 		bool m_crouched = false;
-		Water m_water = Water::None;
 		std::string m_modelKey;
 		float m_loopPhase = 0.0f;
 	};

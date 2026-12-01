@@ -155,10 +155,6 @@ namespace Pakal::TopDown
 			out.crouchIdle = clip_list(clips.value("crouchIdle", nlohmann::json()), out.crouchIdle, out.ranges);
 			out.crouchMove = clip_list(clips.value("crouchMove", nlohmann::json()), out.crouchMove, out.ranges);
 			out.crouchDeath = clip_list(clips.value("crouchDeath", nlohmann::json()), out.crouchDeath, out.ranges);
-			out.swimIdle = clip_list(clips.value("swimIdle", nlohmann::json()), out.swimIdle, out.ranges);
-			out.swimMove = clip_list(clips.value("swimMove", nlohmann::json()), out.swimMove, out.ranges);
-			out.swimDeath = clip_list(clips.value("swimDeath", nlohmann::json()), out.swimDeath, out.ranges);
-			out.wadeMove = clip_list(clips.value("wadeMove", nlohmann::json()), out.wadeMove, out.ranges);
 			out.meleeIdle = clip_list(clips.value("meleeIdle", nlohmann::json()), out.meleeIdle, out.ranges);
 			out.gunIdle = clip_list(clips.value("gunIdle", nlohmann::json()), out.gunIdle, out.ranges);
 			out.aimIdle = clip_list(clips.value("aimIdle", nlohmann::json()), out.aimIdle, out.ranges);
@@ -254,8 +250,6 @@ namespace Pakal::TopDown
 		look.runRef = json.value("runRef", look.runRef);
 		look.walkFireRef = json.value("walkFireRef", look.walkFireRef);
 		look.crouchRef = json.value("crouchRef", look.crouchRef);
-		look.swimRef = json.value("swimRef", look.swimRef);
-		look.wadeRef = json.value("wadeRef", look.wadeRef);
 		look.strafeRef = json.value("strafeRef", look.strafeRef);
 		look.walkFireBackRef = json.value("walkFireBackRef", look.walkFireBackRef);
 		look.clipSpeedMax = json.value("clipSpeedMax", look.clipSpeedMax);
@@ -342,25 +336,9 @@ namespace Pakal::TopDown
 
 	CharacterViewComponent::~CharacterViewComponent() = default;
 
-	const std::vector<std::string>* CharacterViewComponent::water_clips(const Clips& clips, Water water, Role role)
-	{
-		const std::vector<std::string>* own = nullptr;
-		if (water == Water::Swim)
-			own = role == Role::Idle ? &clips.swimIdle : role == Role::Move ? &clips.swimMove : &clips.swimDeath;
-		else if (water == Water::Wade && role == Role::Move)
-			own = &clips.wadeMove;
-		return own && !own->empty() ? own : nullptr;
-	}
-
 	float CharacterViewComponent::hit_pace(const Look& look)
 	{
 		return look.clipSpeed * look.hitSpeed;
-	}
-
-	float CharacterViewComponent::water_ref(const Look& look, Water water)
-	{
-		const float ref = water == Water::Swim ? look.swimRef : water == Water::Wade ? look.wadeRef : 0.0f;
-		return ref > 0.0f ? ref : look.walkRef;
 	}
 
 
@@ -744,8 +722,7 @@ namespace Pakal::TopDown
 		{
 			// the death clip once (its stretch, when the look gives one: it then holds the stretch's last frame)
 			m_knockStep = 0;
-			const auto* wet = water_clips(clips, m_water, Role::Death);
-			for (const auto& name : wet ? *wet : m_crouched && !clips.crouchDeath.empty() ? clips.crouchDeath : clips.death)
+			for (const auto& name : m_crouched && !clips.crouchDeath.empty() ? clips.crouchDeath : clips.death)
 			{
 				const int index = m_mesh->find_animation(name);
 				if (index < 0) continue;
@@ -857,9 +834,7 @@ namespace Pakal::TopDown
 		{
 			// The player walks while firing (the legs of the walk clip) and runs otherwise; with a melee weapon it has
 			// its own walk and run (meleeMove; meleeFast past fastAbove, when the look has one)
-			// in the water its own legs win (swimming, wading deep): no strafe, no aimed walk
-			const auto* wet = water_clips(clips, m_water, Role::Move);
-			const bool low = !wet && m_crouched && !clips.crouchMove.empty();
+			const bool low = m_crouched && !clips.crouchMove.empty();
 			const bool aiming = player && (firingGun || m_aimLingerLeft > 0.0f) && !clips.walkFire.empty();
 			// The step against the facing (where it aims): ahead, sideways (left or right) or backwards
 			const PlayerControlComponent* control = player ? self.get<PlayerControlComponent>() : nullptr;
@@ -867,7 +842,7 @@ namespace Pakal::TopDown
 			const Pakal::Vec2 facing = control ? control->facing() : Pakal::Vec2(0.0f, 0.0f);
 			const float ahead = length > 1e-5f ? Pakal::dot(step, facing) / length : 1.0f;
 			const bool right = Pakal::dot(step, Pakal::Vec2(facing.y, -facing.x)) > 0.0f;   // (the facing's right, x east y north)
-			const bool gunLegs = !wet && aiming && meleeId == 0 && !low && control && length > 1e-5f;
+			const bool gunLegs = aiming && meleeId == 0 && !low && control && length > 1e-5f;
 			const bool hasStrafe = !clips.strafeLeft.empty() || !clips.strafeRight.empty();
 			const bool sideways = gunLegs && hasStrafe && std::abs(ahead) < m_look.strafeCos;
 			const bool backwards = !sideways && control && length > 1e-5f && ahead < -m_look.backpedalCos;
@@ -877,10 +852,9 @@ namespace Pakal::TopDown
 			const std::vector<std::string>& side = right ? (clips.strafeRight.empty() ? clips.strafeLeft : clips.strafeRight)
 				: (clips.strafeLeft.empty() ? clips.strafeRight : clips.strafeLeft);
 			const bool sideReversed = right ? clips.strafeRight.empty() : clips.strafeLeft.empty();
-			const bool meleeLegs = !wet && player && meleeId != 0 && !clips.meleeMove.empty();
+			const bool meleeLegs = player && meleeId != 0 && !clips.meleeMove.empty();
 			const bool meleeSplit = meleeLegs && !clips.meleeFast.empty();   // (a walk and a run of its own: each its reference)
-			const auto& legs = wet ? *wet
-				: meleeSplit && fast ? clips.meleeFast
+			const auto& legs = meleeSplit && fast ? clips.meleeFast
 				: meleeLegs ? clips.meleeMove
 				: (low ? clips.crouchMove
 				: (sideways ? side
@@ -888,15 +862,14 @@ namespace Pakal::TopDown
 				: (aiming ? clips.walkFire : (fast ? clips.fast : clips.move)))));
 			play_clip(*m_mesh, legs, true, m_loopPhase);
 			const float fireRef = m_look.walkFireRef > 0.0f ? m_look.walkFireRef : m_look.walkRef;
-			const float reference = wet ? water_ref(m_look, m_water)
-				: meleeSplit ? (&legs == &clips.meleeFast ? m_look.runRef : m_look.walkRef)
+			const float reference = meleeSplit ? (&legs == &clips.meleeFast ? m_look.runRef : m_look.walkRef)
 				: low ? (m_look.crouchRef > 0.0f ? m_look.crouchRef : m_look.walkRef)
 				: sideways ? (m_look.strafeRef > 0.0f ? m_look.strafeRef : fireRef)
 				: ownBack ? (m_look.walkFireBackRef > 0.0f ? m_look.walkFireBackRef : fireRef)
 				: &legs == &clips.walkFire ? fireRef : (fast ? m_look.runRef : m_look.walkRef);
 			clipSpeed = std::clamp(m_speed / reference, 0.6f, std::max(0.6f, m_look.clipSpeedMax));
 			// a side borrowed from the other, or walking away from the aim (backpedalling) with no clip of its own: backwards
-			if (!wet && ((sideways && sideReversed) || (backwards && !ownBack))) clipSpeed = -clipSpeed;
+			if ((sideways && sideReversed) || (backwards && !ownBack)) clipSpeed = -clipSpeed;
 		}
 		else
 		{
@@ -907,9 +880,7 @@ namespace Pakal::TopDown
 			const Held* rest = restId != 0 && lent != m_weaponHeld.end() && m_weaponMeshes.count(restId) ? &lent->second
 				: (m_look.hasHeld ? &m_look.held : nullptr);
 			const bool twoHanded = player && rest && (rest->twoHanded || rest->hasClips) && !clips.gunIdle.empty();
-			const auto* wet = water_clips(clips, m_water, Role::Idle);
-			play_clip(*m_mesh, wet ? *wet
-				: player && meleeId != 0 && !clips.meleeIdle.empty() ? clips.meleeIdle
+			play_clip(*m_mesh, player && meleeId != 0 && !clips.meleeIdle.empty() ? clips.meleeIdle
 				: (m_crouched && !clips.crouchIdle.empty() ? clips.crouchIdle : (twoHanded ? clips.gunIdle : clips.idle)), true, m_loopPhase);
 		}
 		m_mesh->set_animation_speed(m_frozen ? 0.0f : clipSpeed);
