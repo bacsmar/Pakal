@@ -315,10 +315,15 @@ def stage_assets(stage, game='zombies', raw_textures=False):
     zombies = DESKTOP_ASSETS / 'zombies'
     skip_dirs = set()
     skip_names = {'level_map.svg', 'combat-fixture.json'}
-    wanted = [(zombies / 'hollywood_s01t01', 'Assets/zombies/hollywood_s01t01'),
-              (zombies / 'downtown_survival_01', 'Assets/zombies/downtown_survival_01'),
+    wanted = [(zombies / 'downtown_survival_01', 'Assets/zombies/downtown_survival_01'),
               (zombies / 'downtown', 'Assets/zombies/downtown'),
               (BUILD / 'apk_assets' / 'Assets' / 'shaders', 'Assets/shaders')]
+    # the original level (from the old game's data): with only the free packs there is none, and Downtown plays with the
+    # free rules (silent, no shot effects), as on the desktop
+    if (zombies / 'hollywood_s01t01').is_dir():
+        wanted.insert(0, (zombies / 'hollywood_s01t01', 'Assets/zombies/hollywood_s01t01'))
+    else:
+        print('no hollywood_s01t01 (only the free packs): Downtown plays with the free rules, silent and without shot effects')
     if game == 'zombies':
         wanted += [(DESKTOP_ASSETS / 'ui', 'Assets/ui'), (DESKTOP_ASSETS / 'game', 'Assets/game')]
     else:   # its own interface and campaign

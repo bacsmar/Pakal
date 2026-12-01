@@ -203,6 +203,7 @@ pakal_game(pakal_dungeon ${DUNGEON_DIR}
     ${DUNGEON_DIR}/DungeonGame.cpp ${DUNGEON_DIR}/DungeonNet.cpp)
 target_link_libraries(pakal_dungeon PRIVATE pakal_net)
 
+
 # The games kept outside the engine's examples (games/<name>/, a folder only some checkouts have): each one builds its
 # library in its own android.cmake, with pakal_game; PAKAL_GAME_CHEATS asks for its cheats (its tester's builds)
 option(PAKAL_GAME_CHEATS "A game's cheats menu and the debug switches that give an advantage (testers' builds)" OFF)
@@ -217,12 +218,20 @@ endforeach()
 # ---------------------------------------------------------------------------------------------------
 set(PAKAL_SHADER_SRC ${PAKAL_ROOT}/source/bgfx/shaders)
 set(PAKAL_SHADER_DIR ${CMAKE_BINARY_DIR}/apk_assets/Assets/shaders/essl)
+# (optional: a 4th argument, the ESSL profile; a 5th, the output's name when one source is built twice)
 function(pakal_compile_shader name type varying)
-    set(out ${PAKAL_SHADER_DIR}/${name}.bin)
+    set(out_name ${name})
+    if(ARGC GREATER 4)
+        set(out_name ${ARGV4})
+    endif()
+    set(out ${PAKAL_SHADER_DIR}/${out_name}.bin)
     # compute needs ESSL 3.10 (GLES 3.1); the rest stays on 3.00
     set(profile 300_es)
     if(type STREQUAL "compute")
         set(profile 310_es)
+    endif()
+    if(ARGC GREATER 3)
+        set(profile ${ARGV3})
     endif()
     add_custom_command(OUTPUT ${out}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${PAKAL_SHADER_DIR}
@@ -231,7 +240,7 @@ function(pakal_compile_shader name type varying)
             --type ${type} --platform android -p ${profile}
             --varyingdef ${PAKAL_SHADER_SRC}/${varying}
             -i ${BGFX_DIR}/src -i ${PAKAL_SHADER_SRC}
-        DEPENDS ${PAKAL_SHADER_SRC}/${name}.sc ${PAKAL_SHADER_SRC}/${varying} ${PAKAL_SHADER_SRC}/pakal_lighting.sh ${PAKAL_SHADER_SRC}/pakal_precision.sh ${PAKAL_SHADER_SRC}/pakal_cutout.sh ${PAKAL_SHADER_SRC}/pakal_wind.sh ${PAKAL_SHADER_SRC}/pakal_ao_depth.sh
+        DEPENDS ${PAKAL_SHADER_SRC}/${name}.sc ${PAKAL_SHADER_SRC}/${varying} ${PAKAL_SHADER_SRC}/pakal_lighting.sh ${PAKAL_SHADER_SRC}/pakal_hextile.sh ${PAKAL_SHADER_SRC}/fs_pbr.sh ${PAKAL_SHADER_SRC}/fs_mesh.sh ${PAKAL_SHADER_SRC}/pakal_sky.sh ${PAKAL_SHADER_SRC}/pakal_env.sh ${PAKAL_SHADER_SRC}/pakal_local_lights.sh ${PAKAL_SHADER_SRC}/pakal_precision.sh ${PAKAL_SHADER_SRC}/pakal_cutout.sh ${PAKAL_SHADER_SRC}/pakal_wind.sh ${PAKAL_SHADER_SRC}/pakal_ao_depth.sh ${PAKAL_SHADER_SRC}/fs_ao.sh
         VERBATIM)
     set(PAKAL_SHADER_OUTPUTS ${PAKAL_SHADER_OUTPUTS} ${out} PARENT_SCOPE)
 endfunction()
@@ -241,9 +250,18 @@ pakal_compile_shader(vs_skin vertex varying_skin.def.sc)
 pakal_compile_shader(vs_skin_pbr vertex varying_skin_pbr.def.sc)
 pakal_compile_shader(vs_pbr vertex varying_pbr.def.sc)
 pakal_compile_shader(fs_pbr fragment varying_pbr.def.sc)
+pakal_compile_shader(fs_pbr_hex fragment varying_pbr.def.sc)
+pakal_compile_shader(fs_pbr_env fragment varying_pbr.def.sc)
+pakal_compile_shader(fs_pbr_hex_env fragment varying_pbr.def.sc)
 pakal_compile_shader(fs_mesh fragment varying_mesh.def.sc)
+pakal_compile_shader(fs_mesh_hex fragment varying_mesh.def.sc)
+pakal_compile_shader(fs_mesh_clay fragment varying_mesh.def.sc)
+pakal_compile_shader(fs_mesh_env fragment varying_mesh.def.sc)
+pakal_compile_shader(fs_mesh_hex_env fragment varying_mesh.def.sc)
 pakal_compile_shader(vs_sky vertex varying_sky.def.sc)
 pakal_compile_shader(fs_sky fragment varying_sky.def.sc)
+pakal_compile_shader(fs_env_sky fragment varying_sky.def.sc)
+pakal_compile_shader(fs_env_filter fragment varying_sky.def.sc)
 pakal_compile_shader(vs_shadow vertex varying_shadow.def.sc)
 pakal_compile_shader(vs_pbr_inst vertex varying_pbr.def.sc)
 pakal_compile_shader(vs_mesh_inst vertex varying_mesh.def.sc)
@@ -260,9 +278,13 @@ pakal_compile_shader(vs_post vertex varying_post.def.sc)
 pakal_compile_shader(fs_post fragment varying_post.def.sc)
 pakal_compile_shader(fs_fsr_easu fragment varying_post.def.sc)
 pakal_compile_shader(fs_fsr_rcas fragment varying_post.def.sc)
+# GSR reads with texture gather (ESSL 3.10); a program's two shaders must be of the same version: vs_post built again
+pakal_compile_shader(fs_gsr fragment varying_post.def.sc 310_es)
+pakal_compile_shader(vs_post vertex varying_post.def.sc 310_es vs_post_es31)
 pakal_compile_shader(fs_bloom_down fragment varying_post.def.sc)
 pakal_compile_shader(fs_bloom_blur fragment varying_post.def.sc)
 pakal_compile_shader(fs_ao fragment varying_post.def.sc)
+pakal_compile_shader(fs_ao_contact fragment varying_post.def.sc)
 pakal_compile_shader(fs_ao_blur fragment varying_post.def.sc)
 pakal_compile_shader(vs_particle vertex varying_particle.def.sc)
 pakal_compile_shader(fs_particle fragment varying_particle.def.sc)

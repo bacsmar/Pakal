@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <string>
 
 namespace Pakal
 {
@@ -73,9 +74,20 @@ namespace Pakal
 #endif
 		style.Alpha = 0.94f;
 		const char* show = std::getenv("PAKAL_DEV_UI");
-		m_visible = show && show[0] == '1';
+		set_visible(show && show[0] == '1');
+		if (!m_allowed) LOG_INFO("[DebugUI] a players' copy: the development panels never show");
 		m_initialized = true;
 		LOG_INFO("[DebugUI] ImGui %s ready (view %u, font %.0f px)", ImGui::GetVersion(), unsigned(view), fontSize);
+	}
+
+	bool BgfxDebugUI::allowed_in_build(const char* release)
+	{
+		if (release && std::string(release) == "1") return false;
+#if defined(__ANDROID__) && !defined(PAKAL_ENGINE_TOOLS)
+		return false;
+#else
+		return true;
+#endif
 	}
 
 	void BgfxDebugUI::terminate()
@@ -219,7 +231,7 @@ namespace Pakal
 	void BgfxDebugUI::render(unsigned width, unsigned height, bgfx::FrameBufferHandle target)
 	{
 		if (!m_initialized) return;
-		if (!m_visible)
+		if (!m_visible || !m_allowed)
 		{
 			// Keep the queue short and drop what was meant for the hidden windows
 			std::lock_guard<std::mutex> lock(m_mutex);

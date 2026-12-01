@@ -50,14 +50,19 @@ namespace Pakal
 
 		// The ids of the buttons pressed since the last call (in order)
 		std::vector<std::string> clicks();
+		// What was dragged onto what since the last call, in order: (the dragged element's id, the id of the one it was let
+		// go over). An element is dragged when its style says so ("drag: clone" in RCSS); a drag is not a click.
+		struct Drop { std::string dragged, onto; };
+		std::vector<Drop> drops();
 
 	private:
 		Pakal::IUIManager* m_ui;
 		unsigned m_id;
 		bool m_loaded = false;
-		unsigned m_listener = 0;
+		unsigned m_listener = 0, m_dropListener = 0;
 		std::mutex m_mutex;
 		std::vector<std::string> m_clicks;
+		std::vector<Drop> m_drops;
 		// What each element was last given (text, a property, a class...): the same again changes nothing, and RmlUi is
 		// not made to lay the document out again for it (a HUD sets its values every frame)
 		std::unordered_map<std::string, std::string> m_shown;

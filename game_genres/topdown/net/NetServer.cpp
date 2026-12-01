@@ -68,8 +68,14 @@ namespace Pakal::TopDown::Net
 		{
 			const uint32_t version = in.u32();
 			client.name = in.string();
+			const std::vector<uint8_t> info = version == kProtocolVersion ? in.bytes() : std::vector<uint8_t>();
 			ByteWriter reply;
-			Actor* character = version == kProtocolVersion && in.ok() && m_hooks.join ? m_hooks.join(client.peer, client.name) : nullptr;
+			Actor* character = nullptr;
+			if (version == kProtocolVersion && in.ok())
+			{
+				if (m_hooks.joinWith) character = m_hooks.joinWith(client.peer, client.name, info);
+				else if (m_hooks.join) character = m_hooks.join(client.peer, client.name);
+			}
 			if (!character)
 			{
 				reply.u8(static_cast<uint8_t>(Message::Refused));
@@ -139,12 +145,20 @@ namespace Pakal::TopDown::Net
 
 	void NetServer::end_step(uint32_t step)
 	{
+		m_lastStep = step;
 		if (step % m_snapshotEvery != 0 || m_clients.empty()) return;
 		Snapshot snapshot;
 		snapshot.step = step;
 		for (const auto& actor : m_game.actors())
 		{
-			if (!actor->removed) snapshot.actors.push_back(state_of(m_game, *actor));
+			if (actor->removed || (m_hooks.replicate && !m_hooks.replicate(*actor))) continue;
+			snapshot.actors.push_back(state_of(m_game, *actor));
+			if (m_hooks.look)
+			{
+				ByteWriter look;
+				m_hooks.look(look, *actor);
+				snapshot.actors.back().look = std::move(look.data());
+			}
 		}
 		for (auto& client : m_clients)
 		{
@@ -170,5 +184,32 @@ namespace Pakal::TopDown::Net
 			++m_snapshotsSent;
 		}
 		m_host.flush();
+	}
+
+	namespace
+	{
+		std::vector<uint8_t> event_message(uint32_t step, const std::vector<uint8_t>& data)
+		{
+			ByteWriter out;
+			out.u8(static_cast<uint8_t>(Message::Event));
+			out.u32(step);
+			out.bytes(data);
+			return std::move(out.data());
+		}
+	}
+
+	void NetServer::broadcast(const std::vector<uint8_t>& data)
+	{
+		const std::vector<uint8_t> message = event_message(m_lastStep + 1, data);
+		for (const auto& client : m_clients)
+		{
+			if (client.character) m_host.send(client.peer, kReliableChannel, message, true);
+		}
+	}
+
+	void NetServer::send_event(uint32_t peer, const std::vector<uint8_t>& data)
+	{
+		const Client* client = find(peer);
+		if (client && client->character) m_host.send(peer, kReliableChannel, event_message(m_lastStep + 1, data), true);
 	}
 }

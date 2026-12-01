@@ -288,7 +288,22 @@ namespace Pakal
 			m_known[key] = stream != nullptr;
 		}
 		if (!stream) return nullptr;
-		auto bytes = std::make_shared<std::vector<uint8_t>>((std::istreambuf_iterator<char>(*stream)), std::istreambuf_iterator<char>());
+		// in blocks, the size reserved when the stream knows it (one byte at a time through istreambuf_iterator read the
+		// modular character parts of a level at less than half the speed: most of their assembly's time)
+		auto bytes = std::make_shared<std::vector<uint8_t>>();
+		const std::streampos start = stream->tellg();
+		if (start != std::streampos(-1) && stream->seekg(0, std::ios::end))
+		{
+			const std::streamoff size = stream->tellg() - start;
+			stream->seekg(start);
+			if (size > 0) bytes->reserve(static_cast<size_t>(size));
+		}
+		stream->clear();
+		char block[64 * 1024];
+		while (stream->read(block, sizeof(block)) || stream->gcount() > 0)
+		{
+			bytes->insert(bytes->end(), block, block + stream->gcount());
+		}
 		SharedPtr<const std::vector<uint8_t>> shared = bytes;
 		mutex_guard guard(m_bytes_mutex);
 		m_bytes[key] = shared;

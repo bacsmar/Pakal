@@ -245,7 +245,9 @@ def bake(scene, catalog, placed):
             skip.update(re.findall(r'<material name="([^"]+)"[^>]*(?:water="|lightmap="off")', sidecar.read_text(encoding='utf-8')))
     plan = {'atlas': ATLAS, 'samples': SAMPLES, 'relative': relative(scene), 'skip_materials': sorted(skip), 'sun': {'travel': sun_travel, 'color': lighting['sunColor']},
             'sky': {'top': lighting['skyTop'], 'horizon': lighting['skyHorizon']}, 'ambient': lighting['ambient'],
-            'bounds': scene.data['bounds'], 'receivers': receivers, 'occluders': occluders}
+            'bounds': scene.data['bounds'], 'receivers': receivers, 'occluders': occluders,
+            # the bake denoised (blender_lightmap.py); PAKAL_LIGHTMAP_DENOISE=0 bakes it raw, to compare (another key)
+            'denoise': os.environ.get('PAKAL_LIGHTMAP_DENOISE', '1') != '0'}
     text = json.dumps(plan, sort_keys=True)
     # (the receivers' copies too: their second UV is where each face lands in the atlas)
     copies = ''.join(sorted({hashlib.sha1(Path(r['path']).with_suffix('.bin').read_bytes()).hexdigest()

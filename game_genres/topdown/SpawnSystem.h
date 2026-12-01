@@ -9,6 +9,7 @@
 
 #pragma once
 #include "math/Vec2.h"
+#include <cstdint>
 
 #include <functional>
 #include <set>

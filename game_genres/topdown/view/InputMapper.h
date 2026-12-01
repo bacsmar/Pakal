@@ -77,6 +77,8 @@ namespace Pakal::TopDown
 		void stop();
 
 		bool key_down(Pakal::Key key) const;
+		// whether the game's window has the focus (the system says when it changes): a game pauses when it goes
+		bool focused() const { return m_focused.load(); }
 		// A game's button pressed from its interface (a touch screen's button): held for the next 'reads' reads
 		void tap(int bit, int reads = 6);
 		bool mouse_left() const { return m_mouse.left; }

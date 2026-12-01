@@ -4,9 +4,11 @@
 // Purpose: The tool server's safety without sockets (handle_message): remove_tool returns only after a
 //          running call of that tool ends (its owner may then free what the tool captured), a tool that
 //          removes itself does not wait for itself, a replaced tool's running call finishes with the old
-//          one; and the engine's tools never start in a players' copy (engine_tools_allowed).
+//          one; and the engine's tools never start in a players' copy (engine_tools_allowed), nor do its
+//          development panels show there (BgfxDebugUI::allowed_in_build, forbid).
 ///////////////////////////////////////////////////////////////////////////////////////////////////////
 
+#include "bgfx/BgfxDebugUI.h"
 #include "mcp/EngineTools.h"
 #include "mcp/McpServer.h"
 
@@ -148,6 +150,18 @@ int main()
 		check(engine_tools_allowed("0", "qa", why), "a qa build may start them");
 		check(!engine_tools_allowed("1", "dev", why) && !why.empty(), "not with PAKAL_RELEASE=1");
 		check(!engine_tools_allowed(nullptr, "store", why) && !why.empty(), "not in a store build, whatever its environment");
+	}
+
+	// ... nor the development panels (QA Q4-1: F1 or four fingers opened them on a store APK)
+	{
+		check(BgfxDebugUI::allowed_in_build(nullptr) && BgfxDebugUI::allowed_in_build("0"), "a dev build may show the panels");
+		check(!BgfxDebugUI::allowed_in_build("1"), "not with PAKAL_RELEASE=1");
+		BgfxDebugUI ui;   // (never initialized: nothing drawn, only what shows it)
+		ui.forbid();
+		ui.toggle();
+		check(!ui.is_visible(), "a forbidden panel does not open on a toggle (F1, four fingers)");
+		ui.set_visible(true);
+		check(!ui.is_visible() && !ui.is_allowed(), "... nor when a game or PAKAL_DEV_UI asks");
 	}
 
 	std::printf("%s\n", g_failures ? "FAILED" : "ALL PASSED");

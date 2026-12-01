@@ -52,10 +52,17 @@ namespace Pakal::TopDown
 		};
 	}
 
-	float WeaponComponent::run_speed() const
+	const MeleeRules* WeaponComponent::melee() const
 	{
 		const ConsumableComponent* consumable = actor().get<ConsumableComponent>();
-		const MeleeRules* melee = consumable ? consumable->melee() : nullptr;
+		if (const MeleeRules* lent = consumable ? consumable->melee() : nullptr) return lent;
+		if (consumable && consumable->firearm()) return nullptr;
+		return m_hasBaseMelee ? &m_baseMelee : nullptr;
+	}
+
+	float WeaponComponent::run_speed() const
+	{
+		const MeleeRules* melee = this->melee();
 		const GunRules& g = gun();
 		const float speed = melee ? melee->runSpeed : (m_fireClipTimer > 0.0f ? g.fireSpeed : g.runSpeed);
 		return meters(speed) * stat_of(actor(), Stat::speed);
@@ -67,6 +74,7 @@ namespace Pakal::TopDown
 		m_fireClipTimer = std::max(0.0f, m_fireClipTimer - dt);
 		m_swingTimer = std::max(0.0f, m_swingTimer - dt);
 		m_recoil = std::max(0.0f, m_recoil - dt * 9.0f);
+		m_bloom = std::max(0.0f, m_bloom - dt * gun().bloomRecover);
 
 		// A firearm the player has picked up replaces the gun (with its own rounds) until its timer ends
 		const ConsumableComponent* consumable = actor().get<ConsumableComponent>();
@@ -87,7 +95,7 @@ namespace Pakal::TopDown
 		m_reload.update(dt);
 
 		const float damageFactor = stat_of(actor(), Stat::damage);
-		if (const MeleeRules* melee = consumable ? consumable->melee() : nullptr)
+		if (const MeleeRules* melee = this->melee())
 		{
 			m_cycle = -1.0f;
 			// no windup: it hits as the swing starts. One that swings on its own (autoSwing) goes at the nearest foe within
@@ -162,7 +170,7 @@ namespace Pakal::TopDown
 		if (magazine == 0 && rounds > 0)
 		{
 			m_cycle = -1.0f;
-			m_reload.start({ .windup = g.reloadMs / 1000.0f });
+			m_reload.start({ .windup = reload_seconds() });
 			game.play(g.reloadSound, actor().position);
 		}
 	}
@@ -179,15 +187,23 @@ namespace Pakal::TopDown
 			m_leftMuzzle = !m_leftMuzzle;
 			from += (m_leftMuzzle ? -g.muzzleSide : g.muzzleSide) * side;
 		}
+		// the bloom: the shot leaves within the aim widened by the shots before it
+		Pakal::Vec2 aim = facing;
+		if (m_bloom > 0.0f)
+		{
+			const float off = (game.random01() * 2.0f - 1.0f) * m_bloom * 0.0174532925f;
+			aim = Pakal::Vec2(facing.x * std::cos(off) - facing.y * std::sin(off), facing.x * std::sin(off) + facing.y * std::cos(off));
+		}
+		if (g.bloomDegrees > 0.0f) m_bloom = std::min(g.bloomMost, m_bloom + g.bloomDegrees * std::max(0.0f, stat_of(actor(), Stat::bloom)));
 		for (int pellet = 0; pellet < g.pellets; ++pellet)
 		{
 			// the pellets of one shot spread evenly from one side of the angle to the other
-			Pakal::Vec2 direction = facing;
+			Pakal::Vec2 direction = aim;
 			if (g.pellets > 1 && g.spreadDegrees > 0.0f)
 			{
 				const float t = static_cast<float>(pellet) / static_cast<float>(g.pellets - 1) - 0.5f;
 				const float angle = t * g.spreadDegrees * 0.0174532925f;
-				direction = Pakal::Vec2(facing.x * std::cos(angle) - facing.y * std::sin(angle), facing.x * std::sin(angle) + facing.y * std::cos(angle));
+				direction = Pakal::Vec2(aim.x * std::cos(angle) - aim.y * std::sin(angle), aim.x * std::sin(angle) + aim.y * std::cos(angle));
 			}
 			game.fire_bullet(from, direction, meters(g.bulletSpeed), g.bulletDamage * damageFactor, meters(g.rangeCm), g.piercing, g.knockback,
 				game.faction_of(actor()), height_of(actor()) + g.muzzleHeight);

@@ -27,6 +27,7 @@
 #include "IUIManager.h"
 #include "LogMgr.h"
 #include "Profiler.h"
+#include "ResourceManager.h"
 #include "bgfx/BgfxGraphicsSystem.h"
 #include "bgfx/CameraComponent3D_Bgfx.h"
 #include "bgfx/MeshComponent3D_Bgfx.h"
@@ -35,6 +36,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -484,15 +486,17 @@ namespace Zombies
 			if (look.post.enabled) LOG_INFO("[ZombiesLevel] post-process on (grading, tilt-shift %.0f px, occlusion %.2f)", look.post.tiltBlur, look.post.aoStrength);
 		}
 
-		// The baked ambient light (gi.json + gi.bin next to the level, from build_downtown.py); ZOMBIES_GI=off skips it
+		// The baked ambient light (gi.json + gi.bin next to the level, from build_downtown.py); ZOMBIES_GI=off skips it. Read
+		// through the resource manager: on Android they are in the APK
 		{
 			const std::string levelDir = LevelDocument::directory_of(m_levelPath);
-			std::ifstream meta(levelDir + "gi.json");
+			bool metaFound = false;
+			const std::string metaText = ResourceMgr.read_text(levelDir + "gi.json", &metaFound);
 			const char* env = std::getenv("ZOMBIES_GI");
-			if (meta && !(env && std::string(env) == "off"))
+			if (metaFound && !(env && std::string(env) == "off"))
 			{
-				const Json gi = Json::parse(meta, nullptr, false);
-				std::ifstream data(levelDir + "gi.bin", std::ios::binary);
+				const Json gi = Json::parse(metaText, nullptr, false);
+				const auto data = ResourceMgr.read_bytes(levelDir + "gi.bin");
 				if (gi.is_object() && data)
 				{
 					const auto dims = gi.value("dims", std::vector<int>());
@@ -501,7 +505,7 @@ namespace Zombies
 					if (dims.size() == 3 && origin.size() == 3 && size.size() == 3)
 					{
 						std::vector<uint8_t> bytes(static_cast<size_t>(dims[0]) * dims[1] * dims[2] * 4);
-						data.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+						std::memcpy(bytes.data(), data->data(), std::min(bytes.size(), data->size()));
 						// Level axes (x east, y north, height) to render space (x east, y up, z south): z = -y
 						const float renderOrigin[3] = { origin[0], origin[2], -origin[1] };
 						const float renderSize[3] = { size[0], size[2], -size[1] };

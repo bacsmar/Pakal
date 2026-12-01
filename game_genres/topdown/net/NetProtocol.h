@@ -24,18 +24,28 @@
 
 namespace Pakal::TopDown::Net
 {
-	constexpr uint32_t kProtocolVersion = 3;   // (3: the snapshot's extras, an actor's hold and speed scale)
-	constexpr uint8_t kReliableChannel = 0;     // hello, welcome
+	constexpr uint32_t kProtocolVersion = 4;   // (3: the snapshot's extras, an actor's hold and speed scale; 4: the game's data in Hello,
+	                                           // an actor's look, events)
+	constexpr uint8_t kReliableChannel = 0;     // hello, welcome, commands, events
 	constexpr uint8_t kUnreliableChannel = 1;   // inputs, snapshots: the latest wins
 
 	enum class Message : uint8_t
 	{
-		Hello = 1,   // client: protocol version, a name
+		Hello = 1,   // client: protocol version, a name, the game's own data about the player (its hero, its gear...)
 		Welcome,     // server: the client's player and actor, the step rate, the game's own data (its seed...)
 		Refused,     // server: why it cannot join
 		Input,       // client: its step, the last snapshot it has, its latest inputs (newest first)
 		Snapshot,    // server: its step, the client's last input it used, the actors, the player's own data
 		Command,     // client: something its player does that is not a step's input (the game's bytes: wear an item)
+		Event,       // server: something that happened at a step (the game's bytes: a sound, a prop broken, a line of
+		             // the mission), sent reliably; a client plays it when its drawing reaches that step
+	};
+
+	// A server's event as a client received it
+	struct GameEvent
+	{
+		uint32_t step = 0;
+		std::vector<uint8_t> data;
 	};
 
 	struct Welcome
@@ -65,6 +75,7 @@ namespace Pakal::TopDown::Net
 		Pakal::Vec2 facing = Pakal::Vec2(0.0f, 1.0f);
 		uint8_t holdSteps = 0;        // held (TopDownGame::hold): its steps left, its model still meanwhile
 		float speedScale = 1.0f;      // its body's (CharacterBodyComponent::speedScale)
+		std::vector<uint8_t> look;    // the game's own bytes about how it looks (NetServer::Hooks::look), as the nearer snapshot has them
 	};
 
 	struct Snapshot

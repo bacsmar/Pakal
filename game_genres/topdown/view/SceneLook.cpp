@@ -61,6 +61,8 @@ namespace Pakal::TopDown
 		post.aoRadius = pj.value("aoRadius", post.aoRadius);
 		post.aoBias = pj.value("aoBias", post.aoBias);
 		post.aoRange = pj.value("aoRange", post.aoRange);
+		post.contactReach = pj.value("contactReach", post.contactReach);
+		post.contactThickness = pj.value("contactThickness", post.contactThickness);
 		// "bloom": {"strength", "threshold", "knee"}: the glow of what is bright (drawn at Extreme)
 		const nlohmann::json bj = pj.value("bloom", nlohmann::json::object());
 		post.bloomStrength = bj.value("strength", post.bloomStrength);

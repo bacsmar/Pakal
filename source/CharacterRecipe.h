@@ -38,9 +38,15 @@ namespace Pakal
 		// "hair_dyn_" folds every dynamic hair bone). For a rig over the skinning limit (64 bones): a hair that moves with
 		// the head reads the same from a top-down camera.
 		std::vector<std::string> foldBones;
+		// Textures put in place of the parts' own, by the file name a part's material names (its last path element), or for a
+		// texture embedded in the part, by the name its file gives it (a glTF image's "name"): a variant painted with its own
+		// palette over parts every variant shares ("T_Zombie.png" -> "palettes/T_Zombie_3.png"). Applied as each part is
+		// read, so the parts that take the same texture still share one material; an embedded one replaced is left out.
+		std::map<std::string, std::string> textures;
 
 		// From JSON text: {"skeleton": "...", "parts": [{"slot": "body", "file": "...", "mesh": "..."}], "shapes": {"name": 0.5},
-		// "foldBones": ["hair_dyn_"]}. Relative files are taken from 'baseDir' (the recipe's folder; empty: as written).
+		// "foldBones": ["hair_dyn_"],
+		// "textures": {"T_Atlas.png": "T_Atlas_red.png"}). Relative files are taken from 'baseDir' (the recipe's folder; empty: as written).
 		// False, with 'error' set, when the text is not a recipe.
 		bool from_json(const std::string& text, const std::string& baseDir, std::string& error);
 		std::string to_json() const;

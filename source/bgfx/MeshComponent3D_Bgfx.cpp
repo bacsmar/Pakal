@@ -7,6 +7,7 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "MeshComponent3D_Bgfx.h"
+#include "GltfPbr.h"
 #include "BgfxGraphicsSystem.h"
 #include "LogMgr.h"
 #include <cstdlib>
@@ -63,10 +64,15 @@ namespace Pakal
 		bgfx::UniformHandle s_shadowSampler = BGFX_INVALID_HANDLE;       // s_shadowMap
 		bgfx::UniformHandle s_normalSampler = BGFX_INVALID_HANDLE;       // s_texNormal
 		bgfx::UniformHandle s_ormSampler = BGFX_INVALID_HANDLE;          // s_texOrm
+		bgfx::UniformHandle s_pbrUniform = BGFX_INVALID_HANDLE;          // u_pbr
 		bgfx::UniformHandle s_giSampler = BGFX_INVALID_HANDLE;           // s_giVolume
 		bgfx::UniformHandle s_giOriginUniform = BGFX_INVALID_HANDLE;     // u_giOrigin
 		bgfx::UniformHandle s_giSizeUniform = BGFX_INVALID_HANDLE;       // u_giSize
 		bgfx::TextureHandle s_giVolume = BGFX_INVALID_HANDLE;
+		bgfx::UniformHandle s_envSampler = BGFX_INVALID_HANDLE;          // s_envMap
+		bgfx::UniformHandle s_envUniform = BGFX_INVALID_HANDLE;          // u_env
+		bgfx::TextureHandle s_envCube = BGFX_INVALID_HANDLE;             // set_environment_state
+		float s_env[4] = {};
 		float s_giOrigin[4] = {};
 		float s_giSize[4] = {};
 		bgfx::UniformHandle s_lightmapSampler = BGFX_INVALID_HANDLE;     // s_lightmap
@@ -107,6 +113,11 @@ namespace Pakal
 		bool s_sortValid = false;
 		float s_shadowReach = -1.0f;   // negative: every model in the sun's view casts
 		bool s_fullShadows = false;    // set_full_shadows
+		bool s_hexTiling = false;      // set_hex_tiling
+		// the programs with hex-tiling built in (fs_pbr_hex, fs_mesh_hex), by the plain one they stand for (set_hex_programs)
+		std::vector<std::pair<bgfx::ProgramHandle, bgfx::ProgramHandle>> s_hexPrograms;
+		// the programs with the plasticine built in (fs_mesh_clay), by the ones they stand for (set_clay_programs)
+		std::vector<std::pair<bgfx::ProgramHandle, bgfx::ProgramHandle>> s_clayPrograms;
 		std::atomic<bool> s_keepPick{ false };   // set_keep_pick_geometry
 		float s_cullEye[3] = { 0.0f, 0.0f, 0.0f };   // the camera's position (from its view matrix)
 		// (set by the game's thread, read by the graphics thread's frame: atomics, each value whole)
@@ -168,7 +179,10 @@ namespace Pakal
 				s_giSampler = bgfx::createUniform("s_giVolume", bgfx::UniformType::Sampler);
 				s_giOriginUniform = bgfx::createUniform("u_giOrigin", bgfx::UniformType::Vec4);
 				s_giSizeUniform = bgfx::createUniform("u_giSize", bgfx::UniformType::Vec4);
+				s_envSampler = bgfx::createUniform("s_envMap", bgfx::UniformType::Sampler);
+				s_envUniform = bgfx::createUniform("u_env", bgfx::UniformType::Vec4);
 				s_ormSampler = bgfx::createUniform("s_texOrm", bgfx::UniformType::Sampler);
+				s_pbrUniform = bgfx::createUniform("u_pbr", bgfx::UniformType::Vec4);
 				s_lightmapSampler = bgfx::createUniform("s_lightmap", bgfx::UniformType::Sampler);
 				s_lightmapUniform = bgfx::createUniform("u_lightmap", bgfx::UniformType::Vec4);
 				s_styleUniform = bgfx::createUniform("u_style", bgfx::UniformType::Vec4);
@@ -177,7 +191,7 @@ namespace Pakal
 				s_paintRoofUniform = bgfx::createUniform("u_paintRoof", bgfx::UniformType::Vec4);
 				{
 					const uint8_t flat[4] = { 128, 128, 255, 255 };
-					const uint8_t plain[4] = { 255, 255, 0, 255 };
+					const uint8_t plain[4] = { 255, 255, 255, 255 };   // (u_pbr's factors say how metal and rough: the default none)
 					s_flatNormalTexture = bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_NONE, bgfx::copy(flat, 4));
 					s_plainOrmTexture = bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_NONE, bgfx::copy(plain, 4));
 					const uint8_t white4[4] = { 255, 255, 255, 255 };
@@ -217,6 +231,10 @@ namespace Pakal
 				if (bgfx::isValid(s_giOriginUniform)) bgfx::destroy(s_giOriginUniform);
 				if (bgfx::isValid(s_giSizeUniform)) bgfx::destroy(s_giSizeUniform);
 				s_giSampler = s_giOriginUniform = s_giSizeUniform = BGFX_INVALID_HANDLE;
+				if (bgfx::isValid(s_envSampler)) bgfx::destroy(s_envSampler);
+				if (bgfx::isValid(s_envUniform)) bgfx::destroy(s_envUniform);
+				s_envSampler = s_envUniform = BGFX_INVALID_HANDLE;
+				s_envCube = BGFX_INVALID_HANDLE;
 				if (bgfx::isValid(s_lightmapSampler)) bgfx::destroy(s_lightmapSampler);
 				if (bgfx::isValid(s_lightmapUniform)) bgfx::destroy(s_lightmapUniform);
 				if (bgfx::isValid(s_styleUniform)) bgfx::destroy(s_styleUniform);
@@ -228,6 +246,8 @@ namespace Pakal
 				s_lightmapSampler = s_lightmapUniform = BGFX_INVALID_HANDLE;
 				if (bgfx::isValid(s_normalSampler)) bgfx::destroy(s_normalSampler);
 				if (bgfx::isValid(s_ormSampler)) bgfx::destroy(s_ormSampler);
+				if (bgfx::isValid(s_pbrUniform)) bgfx::destroy(s_pbrUniform);
+				s_pbrUniform = BGFX_INVALID_HANDLE;
 				if (bgfx::isValid(s_flatNormalTexture)) bgfx::destroy(s_flatNormalTexture);
 				if (bgfx::isValid(s_plainOrmTexture)) bgfx::destroy(s_plainOrmTexture);
 				if (bgfx::isValid(s_dummyVolume)) bgfx::destroy(s_dummyVolume);
@@ -291,7 +311,13 @@ namespace Pakal
 		std::map<std::string, CachedTexture> s_textureCache;
 
 		// Where loading time goes (MeshComponent3D_Bgfx::take_load_stats)
-		struct LoadStats { double total = 0, import = 0, textures = 0, shadow = 0; int models = 0, textures_decoded = 0; };
+		struct LoadStats
+		{
+			double total = 0, import = 0, textures = 0, shadow = 0;
+			int models = 0, textures_decoded = 0;
+			std::vector<std::pair<double, std::string>> slowest;   // the slowest models (ms, file), the most kSlowestKept
+		};
+		constexpr size_t kSlowestKept = 5;
 		LoadStats s_stats;
 		std::mutex s_statsMutex;   // models decode on several threads at once (AssetCache)
 		struct StatTimer
@@ -306,6 +332,24 @@ namespace Pakal
 				into += ms;
 			}
 		};
+		// A model's whole load (its file read, built, its textures), kept among the slowest: the loading's log names them
+		struct SlowestTimer
+		{
+			const std::string& path;
+			std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+			explicit SlowestTimer(const std::string& file) : path(file) {}
+			~SlowestTimer()
+			{
+				const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+				std::lock_guard<std::mutex> lock(s_statsMutex);
+				auto& list = s_stats.slowest;
+				if (list.size() >= kSlowestKept && ms <= list.back().first) return;
+				list.emplace_back(ms, path);
+				std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+				if (list.size() > kSlowestKept) list.pop_back();
+			}
+		};
+
 		void count_stat(int& counter)
 		{
 			std::lock_guard<std::mutex> lock(s_statsMutex);
@@ -922,6 +966,8 @@ namespace Pakal
 		m_geometry = source.m_geometry;
 		m_shape = source.m_shape;
 		m_pick = source.m_pick;
+		m_nodeParts = source.m_nodeParts;
+		m_spins.clear();
 		m_subMeshes = source.m_subMeshes;
 		for (auto& sub : m_subMeshes)
 		{
@@ -985,6 +1031,8 @@ namespace Pakal
 		}
 		m_subMeshes.clear();
 		m_geometry.reset();
+		m_nodeParts.reset();
+		m_spins.clear();
 		m_shape = ModelShape();
 		m_pbr = false;
 		m_hasTransparent = false;
@@ -1012,7 +1060,7 @@ namespace Pakal
 		m_channelsByNode.clear();
 		m_clipChannels.clear();
 		m_activeChannels = nullptr;
-		m_borrowed.reset();
+		m_borrowed.clear();
 		m_animations.clear();
 		m_scene = nullptr;
 		m_importer.reset();
@@ -1025,11 +1073,20 @@ namespace Pakal
 
 	std::string MeshComponent3D_Bgfx::take_load_stats()
 	{
+		std::lock_guard<std::mutex> lock(s_statsMutex);
 		char text[256];
 		std::snprintf(text, sizeof(text), "%d models in %.0f ms: import %.0f, %d textures %.0f, shadow casters %.0f", s_stats.models,
 			s_stats.total, s_stats.import, s_stats.textures_decoded, s_stats.textures, s_stats.shadow);
+		std::string out = text;
+		// the slowest, by file name: what to look at when a loading is slow (a phone's)
+		for (size_t i = 0; i < s_stats.slowest.size(); ++i)
+		{
+			std::snprintf(text, sizeof(text), "%s%s %.0f", i == 0 ? "; slowest: " : ", ",
+				fs::path(s_stats.slowest[i].second).filename().string().c_str(), s_stats.slowest[i].first);
+			out += text;
+		}
 		s_stats = LoadStats();
-		return text;
+		return out;
 	}
 
 	bool MeshComponent3D_Bgfx::load_model(const std::string& path)
@@ -1122,6 +1179,7 @@ namespace Pakal
 			sub.texture = from.texture;
 			sub.normalTexture = from.normalTexture;
 			sub.ormTexture = from.ormTexture;
+			std::copy(from.pbr, from.pbr + 4, sub.pbr);
 			sub.mixTexture[0] = from.mixTexture[0];
 			sub.mixTexture[1] = from.mixTexture[1];
 		}
@@ -1172,13 +1230,33 @@ namespace Pakal
 		LOG_INFO("[MeshComponent3D_Bgfx] character assembled: %s", character.report.c_str());
 		m_assembleInput = std::move(character.scene);
 		m_assembleFlipV = character.flipV;
+		m_assembleClipsFrom = character.clipsFrom;
 		return load_model(character.label, false);
+	}
+
+	std::unique_ptr<MeshComponent3D_Bgfx> MeshComponent3D_Bgfx::decode_character(const CharacterRecipe& recipe)
+	{
+		AssembledCharacter character;
+		std::string error;
+		if (!assemble_character(recipe, character, error, kMaxPaletteEntries))
+		{
+			LOG_ERROR("[MeshComponent3D_Bgfx] character not assembled: %s", error.c_str());
+			return nullptr;
+		}
+		LOG_INFO("[MeshComponent3D_Bgfx] character assembled: %s", character.report.c_str());
+		std::unique_ptr<MeshComponent3D_Bgfx> model(new MeshComponent3D_Bgfx(Detached{}));
+		model->m_assembleInput = std::move(character.scene);
+		model->m_assembleFlipV = character.flipV;
+		model->m_assembleClipsFrom = character.clipsFrom;
+		return model->load_model(character.label, true) ? std::move(model) : nullptr;
 	}
 
 	bool MeshComponent3D_Bgfx::load_model(const std::string& path, bool deferGpu)
 	{
 		// an assembled character (load_character) is loaded from its scene instead of the file 'path' stands for
 		std::unique_ptr<aiScene> assembled = std::move(m_assembleInput);
+		const std::string clipsFrom = assembled ? std::move(m_assembleClipsFrom) : std::string();
+		m_assembleClipsFrom.clear();
 		release_resources();
 		m_pending = deferGpu ? std::make_unique<PendingUpload>() : nullptr;
 
@@ -1189,6 +1267,7 @@ namespace Pakal
 		const bool flipV = assembled ? m_assembleFlipV : extension == ".gltf" || extension == ".glb";
 
 		StatTimer totalTimer(s_stats.total);
+		SlowestTimer slowestTimer(path);
 		count_stat(s_stats.models);
 		if (assembled)
 		{
@@ -1261,6 +1340,10 @@ namespace Pakal
 		uint32_t vertexCount = 0;
 		// Indices grouped by material, so every material becomes one submesh.
 		std::vector<std::vector<uint32_t>> indicesByMaterial(m_scene->mNumMaterials);
+		// A static model's meshes as placed (their material and where in its bucket) and its nodes over them (spin_node)
+		struct MeshRun { unsigned material; uint32_t offset, count; };
+		std::vector<MeshRun> meshRuns;
+		auto parts = std::make_shared<NodeParts>();
 
 		// Walks the node hierarchy. Static meshes get their node transform baked into the vertices;
 		// skinned models keep bind-pose vertices and the palette moves them.
@@ -1269,6 +1352,23 @@ namespace Pakal
 			const aiMatrix4x4 global = parent * node->mTransformation;
 			const aiMatrix3x3 normalMatrix(global);
 			const bool mirrored = global.Determinant() < 0.0f;
+			// a named node of a static model: its runs are the ones its meshes and children add now
+			size_t partIndex = SIZE_MAX;
+			if (!m_skinned && node->mName.length > 0 && !parts->byName.count(node->mName.C_Str()))
+			{
+				partIndex = parts->parts.size();
+				parts->byName.emplace(node->mName.C_Str(), partIndex);
+				NodePart part;
+				part.name = node->mName.C_Str();
+				part.first = static_cast<uint32_t>(meshRuns.size());
+				for (int c = 0; c < 3; ++c)
+				{
+					aiVector3D axis(normalMatrix[0][c], normalMatrix[1][c], normalMatrix[2][c]);
+					if (axis.Length() > 1e-8f) axis.Normalize();
+					part.basis[c * 3 + 0] = axis.x; part.basis[c * 3 + 1] = axis.y; part.basis[c * 3 + 2] = axis.z;
+				}
+				parts->parts.push_back(std::move(part));
+			}
 
 			for (unsigned int mi = 0; mi < node->mNumMeshes; ++mi)
 			{
@@ -1371,6 +1471,7 @@ namespace Pakal
 				vertexCount += mesh->mNumVertices;
 
 				auto& bucket = indicesByMaterial[mesh->mMaterialIndex];
+				const uint32_t runStart = static_cast<uint32_t>(bucket.size());
 				for (unsigned int fi = 0; fi < mesh->mNumFaces; ++fi)
 				{
 					const aiFace& face = mesh->mFaces[fi];
@@ -1385,12 +1486,14 @@ namespace Pakal
 					bucket.push_back(base + face.mIndices[flip ? 2 : 1]);
 					bucket.push_back(base + face.mIndices[flip ? 1 : 2]);
 				}
+				if (!m_skinned) meshRuns.push_back({ mesh->mMaterialIndex, runStart, static_cast<uint32_t>(bucket.size()) - runStart });
 			}
 
 			for (unsigned int ci = 0; ci < node->mNumChildren; ++ci)
 			{
 				collect(node->mChildren[ci], global);
 			}
+			if (partIndex != SIZE_MAX) parts->parts[partIndex].end = static_cast<uint32_t>(meshRuns.size());
 		};
 		collect(m_scene->mRootNode, aiMatrix4x4());
 
@@ -1471,14 +1574,10 @@ namespace Pakal
 			// glTF: the normal map and the ORM texture (static and skinned models draw with them: vs_pbr, vs_skin_pbr), and
 			// how the material blends
 			{
-				auto load_extra = [&](aiTextureType type, int slot, bool& ok) -> bgfx::TextureHandle
+				auto load_reference = [&](const aiString& reference, int slot, bool& ok) -> bgfx::TextureHandle
 				{
 					ok = false;
-					aiString reference;
-					if (m_scene->mMaterials[mi]->GetTexture(type, 0, &reference) != AI_SUCCESS)
-					{
-						return BGFX_INVALID_HANDLE;
-					}
+					if (reference.length == 0) return BGFX_INVALID_HANDLE;
 					if (const aiTexture* embedded = m_scene->GetEmbeddedTexture(reference.C_Str()))
 					{
 						if (embedded->mHeight != 0) return BGFX_INVALID_HANDLE;
@@ -1489,8 +1588,20 @@ namespace Pakal
 						return request_texture(subIndex, slot, resolved, nullptr, 0, ok);
 				};
 				bool normalOk = false, ormOk = false;
-				sub.normalTexture = load_extra(aiTextureType_NORMALS, 1, normalOk);
-				sub.ormTexture = load_extra(aiTextureType_UNKNOWN, 2, ormOk); // glTF metallic-roughness
+				aiString normalReference;
+				m_scene->mMaterials[mi]->GetTexture(aiTextureType_NORMALS, 0, &normalReference);
+				sub.normalTexture = load_reference(normalReference, 1, normalOk);
+				// glTF's metal and roughness (GltfPbr.h: where assimp keeps them, the red channel, the factors)
+				if (flipV)
+				{
+					const GltfPbr pbr = read_gltf_pbr(*m_scene->mMaterials[mi]);
+					// PAKAL_GLTF_ORM=0: the metallic-roughness texture left unread (to measure what its read costs)
+					static const bool readOrm = !(std::getenv("PAKAL_GLTF_ORM") && std::strcmp(std::getenv("PAKAL_GLTF_ORM"), "0") == 0);
+					if (readOrm) sub.ormTexture = load_reference(aiString(pbr.metallicRoughness), 2, ormOk);
+					sub.pbr[0] = ormOk && pbr.redIsOcclusion ? 1.0f : 0.0f;
+					sub.pbr[1] = pbr.metallic;
+					sub.pbr[2] = pbr.roughness;
+				}
 				sub.ownsExtraTextures = true;
 				if (normalOk) m_pbr = true;
 			}
@@ -1690,6 +1801,50 @@ namespace Pakal
 		}
 
 
+		// The nodes spin_node can turn: each mesh's run in its material's submesh (the first one of that material: crowns
+		// split off later), none in a submesh the foliage pass reordered; each node with meshes under it, and its box's centre
+		if (!m_skinned)
+		{
+			std::vector<int> subOfMaterial(m_scene->mNumMaterials, -1);
+			std::vector<bool> reordered(m_subMeshes.size(), false);
+			for (size_t si = 0; si < m_subMeshes.size(); ++si)
+			{
+				const SubMesh& sub = m_subMeshes[si];
+				if (sub.sharesFrom < 0 && subOfMaterial[sub.material] < 0) subOfMaterial[sub.material] = int(si);
+				if (!sub.thinCounts.empty()) reordered[sub.sharesFrom >= 0 ? size_t(sub.sharesFrom) : si] = true;
+			}
+			for (const MeshRun& run : meshRuns)
+			{
+				const int si = subOfMaterial[run.material];
+				const bool kept = si >= 0 && !reordered[size_t(si)] && run.count > 0;
+				parts->ranges.push_back({ kept ? uint32_t(si) : 0u, kept ? m_subMeshes[size_t(si)].indexStart + run.offset : 0u, kept ? run.count : 0u });
+			}
+			std::vector<NodePart> kept;
+			for (NodePart& part : parts->parts)
+			{
+				float lo[3] = { 1.0e30f, 1.0e30f, 1.0e30f }, hi[3] = { -1.0e30f, -1.0e30f, -1.0e30f };
+				bool any = false;
+				for (uint32_t r = part.first; r < part.end; ++r)
+				{
+					const NodeRange& range = parts->ranges[r];
+					for (uint32_t i = range.start; i < range.start + range.count; ++i)
+					{
+						const Vertex& v = staticVertices[indices[i]];
+						const float p[3] = { v.x, v.y, v.z };
+						for (int a = 0; a < 3; ++a) { lo[a] = std::min(lo[a], p[a]); hi[a] = std::max(hi[a], p[a]); }
+						any = true;
+					}
+				}
+				if (!any) continue;
+				for (int a = 0; a < 3; ++a) part.center[a] = 0.5f * (lo[a] + hi[a]);
+				kept.push_back(std::move(part));
+			}
+			parts->parts = std::move(kept);
+			parts->byName.clear();
+			for (size_t p = 0; p < parts->parts.size(); ++p) parts->byName.emplace(parts->parts[p].name, p);
+			if (!parts->parts.empty()) m_nodeParts = std::move(parts);
+		}
+
 		// Bounds of the bind pose (before the object transform)
 		float minB[3] = { 0.0f, 0.0f, 0.0f };
 		float maxB[3] = { 0.0f, 0.0f, 0.0f };
@@ -1799,6 +1954,7 @@ namespace Pakal
 
 		load_clips(path);
 		borrow_clips(path);
+		if (!clipsFrom.empty()) borrow_clips_from(clipsFrom, false, {}, path);   // (an assembled character: its skeleton's)
 
 		// Root of the motion: the top-most node (breadth first) whose position really changes.
 		// Exporters may sample every channel, so a channel with many keys can still be constant.
@@ -2474,7 +2630,7 @@ namespace Pakal
 				}
 				if (material.attribute("lightmap")) sub.lightmap = std::string(material.attribute("lightmap").value()) != "off";
 				const char* detileText = material.attribute("detile").value();
-				if (*detileText) std::sscanf(detileText, "%f %f", &sub.detile[0], &sub.detile[1]);
+				if (*detileText) std::sscanf(detileText, "%f %f %f", &sub.detile[0], &sub.detile[1], &sub.detile[2]);
 				load_mix_layer(i, 0, modelPath, material.attribute("mix").value());
 				load_mix_layer(i, 1, modelPath, material.attribute("mix2").value());
 			}
@@ -2528,6 +2684,16 @@ namespace Pakal
 				if (it.value().is_number()) translate[it.key()] = it.value().get<float>();
 			}
 		}
+		borrow_clips_from(from, filter, translate, path + ".clips.json");
+	}
+
+	void MeshComponent3D_Bgfx::borrow_clips_from(const std::string& from, bool filter, const std::map<std::string, float>& translate, const std::string& who)
+	{
+		if (m_animations.size() != m_clipChannels.size())
+		{
+			LOG_ERROR("[MeshComponent3D_Bgfx] %s: the model's own clips are not glTF's, none borrowed", who.c_str());
+			return;
+		}
 		std::string key = from + (filter ? "|" : "|*");
 		for (const auto& [node, scale] : translate) key += node + "=" + std::to_string(scale) + ";";
 
@@ -2545,7 +2711,7 @@ namespace Pakal
 			const aiScene* scene = importer.ReadFile(from, 0);
 			if (!scene || scene->mNumAnimations == 0)
 			{
-				LOG_ERROR("[MeshComponent3D_Bgfx] %s.clips.json: no clips in '%s'", path.c_str(), from.c_str());
+				LOG_ERROR("[MeshComponent3D_Bgfx] %s: no clips in '%s'", who.c_str(), from.c_str());
 				return;
 			}
 			auto made = std::make_shared<BorrowedClips>();
@@ -2609,7 +2775,7 @@ namespace Pakal
 				all.insert(all.end(), list.begin(), list.end());
 			}
 		}
-		m_borrowed = std::move(borrowed);
+		m_borrowed.push_back(std::move(borrowed));
 	}
 
 	void MeshComponent3D_Bgfx::load_clips(const std::string& path)
@@ -2865,6 +3031,13 @@ namespace Pakal
 		std::copy(m_transform, m_transform + 16, out16);
 	}
 
+	void MeshComponent3D_Bgfx::set_environment_state(bgfx::TextureHandle cube, float strength, float lastMip)
+	{
+		s_envCube = cube;
+		s_env[0] = bgfx::isValid(cube) ? strength : 0.0f;
+		s_env[1] = lastMip;
+	}
+
 	void MeshComponent3D_Bgfx::set_gi_state(bgfx::TextureHandle volume, const float origin[4], const float size[4])
 	{
 		s_giVolume = volume;
@@ -3080,6 +3253,54 @@ namespace Pakal
 		s_fullShadows = full;
 	}
 
+	void MeshComponent3D_Bgfx::set_hex_tiling(bool on)
+	{
+		s_hexTiling = on;
+	}
+
+	void MeshComponent3D_Bgfx::set_hex_programs(std::vector<std::pair<bgfx::ProgramHandle, bgfx::ProgramHandle>> programs)
+	{
+		s_hexPrograms = std::move(programs);
+	}
+
+	void MeshComponent3D_Bgfx::set_clay_programs(std::vector<std::pair<bgfx::ProgramHandle, bgfx::ProgramHandle>> programs)
+	{
+		s_clayPrograms = std::move(programs);
+	}
+
+	bgfx::ProgramHandle MeshComponent3D_Bgfx::variant_for(bgfx::ProgramHandle program, const SubMesh& sub) const
+	{
+		// a model of plasticine draws with the program that has it (never instanced: can_instance); else hex-tiling's choice
+		if (m_clay > 0.0f)
+		{
+			for (const auto& [plain, clay] : s_clayPrograms)
+			{
+				if (plain.idx == program.idx && bgfx::isValid(clay)) return clay;
+			}
+		}
+		return with_hex(program, sub);
+	}
+
+	bgfx::ProgramHandle MeshComponent3D_Bgfx::with_hex(bgfx::ProgramHandle program, const SubMesh& sub)
+	{
+		// only a ground hex-tiled now (a detiled texture or mix layers, at a level with hexTiling) pays for it
+		if (!s_hexTiling || !(sub.detile[0] > 0.0f || bgfx::isValid(sub.mixTexture[0]) || bgfx::isValid(sub.mixTexture[1]))) return program;
+		for (const auto& [plain, hex] : s_hexPrograms)
+		{
+			if (plain.idx == program.idx && bgfx::isValid(hex)) return hex;
+		}
+		return program;
+	}
+
+	void MeshComponent3D_Bgfx::ground_uniform(const float detile[3], bool hexTiling, float out[4])
+	{
+		out[0] = detile[0];
+		out[1] = detile[1];
+		out[2] = hexTiling && detile[0] > 0.0f ? 1.0f + std::clamp(detile[2], 0.0f, 1.0f) : 0.0f;
+		// the mix layers (mix="...", the detail layer) take it on any ground: they are read over the world
+		out[3] = hexTiling ? 1.0f + std::clamp(detile[2], 0.0f, 1.0f) : 0.0f;
+	}
+
 	void MeshComponent3D_Bgfx::set_shadow_reach(float perMeter)
 	{
 		s_shadowReach = perMeter;
@@ -3290,7 +3511,8 @@ namespace Pakal
 			const bool windy = sub.blend == MaterialBlend::AlphaTest && s_wind[0] > 0.0f;
 			const float wind[4] = { s_wind[0], s_wind[1], static_cast<float>(std::fmod(seconds, 600.0)), windy ? 1.0f : 0.0f };
 			bgfx::setUniform(s_windUniform, wind);
-			const float ground[4] = { sub.detile[0], sub.detile[1], 0.0f, 0.0f };
+			float ground[4];
+			ground_uniform(sub.detile, s_hexTiling, ground);
 			bgfx::setUniform(s_groundUniform, ground);
 			static const float noMix[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 			for (int i = 0; i < 2; ++i)
@@ -3304,6 +3526,7 @@ namespace Pakal
 		{
 			bgfx::setTexture(1, s_normalSampler, bgfx::isValid(sub.normalTexture) ? sub.normalTexture : s_flatNormalTexture);
 			bgfx::setTexture(2, s_ormSampler, bgfx::isValid(sub.ormTexture) ? sub.ormTexture : s_plainOrmTexture);
+			bgfx::setUniform(s_pbrUniform, sub.pbr);
 		}
 		bgfx::setUniform(s_giOriginUniform, s_giOrigin);
 		if (s_giOrigin[3] > 0.0f)
@@ -3314,6 +3537,13 @@ namespace Pakal
 		else if (bgfx::isValid(s_dummyVolume))
 		{
 			bgfx::setTexture(5, s_giSampler, s_dummyVolume);
+		}
+		// the environment's reflections (u_env.x: their strength, 0 off; y: the cube's last mip)
+		// (only while a frame reflects: the plain programs declare neither, and a bind a draw is driver work on a phone)
+		if (s_env[0] > 0.0f && bgfx::isValid(s_envCube))
+		{
+			bgfx::setUniform(s_envUniform, s_env);
+			bgfx::setTexture(10, s_envSampler, s_envCube);
 		}
 		// u_lightmap: xyz the place in the atlas, w: 0 no lightmap, 1 + how much the baked shadow darkens
 		// (water keeps the probes' light: the bake sees its surface as floor; so do the decals a material turns it off for)
@@ -3409,7 +3639,7 @@ namespace Pakal
 				bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS
 					| (coverage ? BGFX_STATE_BLEND_ALPHA_TO_COVERAGE : 0) | BGFX_STATE_MSAA | ((sub.doubleSided && !(s_cullOpaque && sub.blend == MaterialBlend::Opaque)) || noCull ? 0ull : BGFX_STATE_CULL_CW));
 			}
-			bgfx::submit(viewId, program);
+			bgfx::submit(viewId, with_hex(program, sub));
 			s_passStats[pass].triangles += sub.indexCount / 3 * count;
 		}
 		s_passStats[pass].models += count;
@@ -3619,7 +3849,7 @@ namespace Pakal
 		}
 		if (seen.empty()) return true;
 		// Nearest first: the near plants write depth before the far ones behind them are shaded, so the far ones fail the
-		// depth test instead of running the cutout shader (on a Mali-G77 among dense grass: 31.5 to 31.0 ms a frame)
+		// depth test instead of running the cutout shader (on a phone among dense grass: 31.5 to 31.0 ms a frame)
 		std::sort(seen.begin(), seen.end(), [](const Seen& a, const Seen& b) { return a.d < b.d; });
 		// The patch's place in the main view's nearest-first order (its nearest corner, in centimeters): sorted among the
 		// other models, not ahead of them all (sort key 0), so trees and characters in front of it hide its pixels
@@ -3672,7 +3902,7 @@ namespace Pakal
 			bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS
 				| (coverage ? BGFX_STATE_BLEND_ALPHA_TO_COVERAGE : 0)
 				| BGFX_STATE_MSAA | ((sub.doubleSided && !(s_cullOpaque && sub.blend == MaterialBlend::Opaque)) || noCull ? 0ull : BGFX_STATE_CULL_CW));
-			bgfx::submit(viewId, program, sortDepth);
+			bgfx::submit(viewId, variant_for(program, sub), sortDepth);
 			s_passStats[1].triangles += sub.indexCount / 3 * count;
 		}
 		s_passStats[1].models += count;
@@ -3734,6 +3964,19 @@ namespace Pakal
 		// Foliage thinned with distance from the cover's focus (set_foliage_lod): the share of its leaf cards drawn, in steps
 		const int foliageStep = transparentPass ? kThinSteps : foliage_step();
 		const bool cutOn = m_fadeCut && m_opacity < 0.995f && !transparentPass;
+		// the turned nodes' matrices (spin_node): the model's times each node's turn, in the frame's cache once
+		thread_local std::vector<uint32_t> spinCaches;
+		thread_local std::vector<IndexRun> runs;
+		spinCaches.clear();
+		if (!m_skinned)
+		{
+			for (const Spin& spin : m_spins)
+			{
+				float world[16];
+				bx::mtxMul(world, spin.matrix, m_transform);   // (bx: the left one applies first)
+				spinCaches.push_back(bgfx::setTransform(world));
+			}
+		}
 
 		// A faded model draws its solid materials blended, without writing depth: a depth pass of its own first would hide
 		// whatever blended thing is behind it (a faded tree, particles, glass). A tree's crown split off at load (sharesFrom)
@@ -3808,6 +4051,25 @@ namespace Pakal
 				for (int a = 0; a < 3; ++a) lowest += std::min(m_transform[a * 4 + 1] * sub.boxMin[a], m_transform[a * 4 + 1] * sub.boxMax[a]);
 				if (lowest >= m_cutUniform[0]) continue;
 			}
+			// a turned node's indices with its own matrix (spin_node), the rest with the model's
+			if (!spinCaches.empty())
+			{
+				runs_of(size_t(drawnSub - m_subMeshes.data()), runs);
+				if (!runs.empty())
+				{
+					for (const IndexRun& run : runs)
+					{
+						bgfx::setTransform(run.spin < 0 ? transformCache : spinCaches[size_t(run.spin)], 1);
+						bgfx::setVertexBuffer(0, m_vertexBuffer);
+						bgfx::setIndexBuffer(m_indexBuffer, run.start, run.count);
+						bind_material(sub, faded, material);
+						bgfx::setState(state);
+						bgfx::submit(viewId, variant_for(program, sub), sortDepth);
+					}
+					s_passStats[transparentPass ? 2 : 1].triangles += sub.indexCount / 3;
+					continue;
+				}
+			}
 			// a far tree's leaf cards: a share of them (set_foliage_lod)
 			uint32_t drawnIndices = sub.indexCount;
 			if (!sub.thinCounts.empty() && foliageStep < kThinSteps) drawnIndices = sub.thinCounts[size_t(foliageStep)];
@@ -3816,7 +4078,7 @@ namespace Pakal
 			bgfx::setIndexBuffer(m_indexBuffer, sub.indexStart, drawnIndices);
 			bind_material(sub, faded, material);
 			bgfx::setState(state);
-			bgfx::submit(viewId, program, sortDepth);
+			bgfx::submit(viewId, variant_for(program, sub), sortDepth);
 			s_passStats[transparentPass ? 2 : 1].triangles += drawnIndices / 3;
 		}
 		++s_passStats[transparentPass ? 2 : 1].models;
@@ -3850,6 +4112,105 @@ namespace Pakal
 		std::copy(giOrigin, giOrigin + 4, s_giOrigin);
 		std::copy(clouds, clouds + 4, s_clouds);
 		std::copy(lightmap, lightmap + 3, m_lightmapRect);
+	}
+
+	bool MeshComponent3D_Bgfx::spin_node(const std::string& name, const float axis[3], float radians)
+	{
+		if (m_skinned || !m_nodeParts) return false;
+		const auto found = m_nodeParts->byName.find(name);
+		if (found == m_nodeParts->byName.end()) return false;
+		const NodePart& part = m_nodeParts->parts[found->second];
+		auto spin = std::find_if(m_spins.begin(), m_spins.end(), [&](const Spin& s) { return s.part == found->second; });
+		if (spin == m_spins.end())
+		{
+			// a node inside or around one already turned: their runs overlap (which turn would its meshes take?)
+			for (const Spin& other : m_spins)
+			{
+				const NodePart& turned = m_nodeParts->parts[other.part];
+				if (part.first < turned.end && turned.first < part.end) return false;
+			}
+		}
+		// the axis in the model's frame: the node's axes (the file's rotations above it) times the one given
+		float a[3];
+		for (int r = 0; r < 3; ++r) a[r] = part.basis[r] * axis[0] + part.basis[3 + r] * axis[1] + part.basis[6 + r] * axis[2];
+		const float length = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+		if (!(length > 1e-6f)) return false;
+		if (radians == 0.0f)
+		{
+			if (spin != m_spins.end()) m_spins.erase(spin);
+			return true;
+		}
+		if (spin == m_spins.end())
+		{
+			m_spins.push_back(Spin{ found->second, {} });
+			spin = m_spins.end() - 1;
+		}
+		for (float& v : a) v /= length;
+		// a turn about 'a' through the centre: m = T(c) R T(-c), column-major (m[column * 4 + row])
+		const float c = std::cos(radians), s = std::sin(radians), t = 1.0f - c;
+		const float R[3][3] = {   // R[row][column]
+			{ t * a[0] * a[0] + c, t * a[0] * a[1] - s * a[2], t * a[0] * a[2] + s * a[1] },
+			{ t * a[0] * a[1] + s * a[2], t * a[1] * a[1] + c, t * a[1] * a[2] - s * a[0] },
+			{ t * a[0] * a[2] - s * a[1], t * a[1] * a[2] + s * a[0], t * a[2] * a[2] + c } };
+		float* m = spin->matrix;
+		for (int col = 0; col < 3; ++col)
+		{
+			for (int row = 0; row < 3; ++row) m[col * 4 + row] = R[row][col];
+			m[col * 4 + 3] = 0.0f;
+		}
+		for (int row = 0; row < 3; ++row)
+		{
+			m[12 + row] = part.center[row] - (R[row][0] * part.center[0] + R[row][1] * part.center[1] + R[row][2] * part.center[2]);
+		}
+		m[15] = 1.0f;
+		return true;
+	}
+
+	bool MeshComponent3D_Bgfx::node_spin_matrix(const std::string& name, float out16[16]) const
+	{
+		if (m_skinned || !m_nodeParts) return false;
+		const auto found = m_nodeParts->byName.find(name);
+		if (found == m_nodeParts->byName.end()) return false;
+		for (const Spin& spin : m_spins)
+		{
+			if (spin.part == found->second)
+			{
+				std::copy(spin.matrix, spin.matrix + 16, out16);
+				return true;
+			}
+		}
+		bx::mtxIdentity(out16);
+		return true;
+	}
+
+	void MeshComponent3D_Bgfx::runs_of(size_t subIndex, std::vector<IndexRun>& out) const
+	{
+		out.clear();
+		if (m_spins.empty() || !m_nodeParts || subIndex >= m_subMeshes.size()) return;
+		for (size_t k = 0; k < m_spins.size(); ++k)
+		{
+			const NodePart& part = m_nodeParts->parts[m_spins[k].part];
+			for (uint32_t r = part.first; r < part.end; ++r)
+			{
+				const NodeRange& range = m_nodeParts->ranges[r];
+				if (range.count > 0 && range.sub == subIndex) out.push_back({ range.start, range.count, int(k) });
+			}
+		}
+		if (out.empty()) return;
+		std::sort(out.begin(), out.end(), [](const IndexRun& x, const IndexRun& y) { return x.start < y.start; });
+		// the model's own runs in the gaps (neighbouring meshes of one node merged into one draw)
+		const SubMesh& sub = m_subMeshes[subIndex];
+		std::vector<IndexRun> all;
+		uint32_t at = sub.indexStart;
+		for (const IndexRun& run : out)
+		{
+			if (run.start > at) all.push_back({ at, run.start - at, -1 });
+			if (!all.empty() && all.back().spin == run.spin && all.back().start + all.back().count == run.start) all.back().count += run.count;
+			else all.push_back(run);
+			at = run.start + run.count;
+		}
+		if (sub.indexStart + sub.indexCount > at) all.push_back({ at, sub.indexStart + sub.indexCount - at, -1 });
+		out.swap(all);
 	}
 
 	void MeshComponent3D_Bgfx::set_keep_pick_geometry(bool keep)

@@ -1,6 +1,7 @@
 $input v_normal, v_color0, v_worldpos, v_texcoord0
 
 #include <bgfx_shader.sh>
+#include "pakal_local_lights.sh"
 
 // Grass made on the GPU (vs_grass): solid, no texture, no alpha test (the GPU's hidden surface removal works on it). Lit by
 // the sky and the ground's ambient and a wrapped sun, darker at the root (the shade between the blades); the sun as
@@ -18,5 +19,6 @@ void main()
 	float sun = clamp((dot(n, toLight) + 0.45) / 1.45, 0.0, 1.0);
 	vec3 ambient = mix(u_ambientGround.rgb, u_ambient.rgb, 0.5 + 0.5 * n.y);
 	float shade = mix(0.4, 1.0, t);
-	gl_FragColor = vec4(v_color0.rgb * (ambient * shade + u_lightColor.rgb * sun * v_color0.a * mix(0.55, 1.0, t)), 1.0);
+	vec3 local = local_lights(v_worldpos, n, 0.45) * mix(0.55, 1.0, t);   // torches, lanterns, a shot's flash
+	gl_FragColor = vec4(v_color0.rgb * (ambient * shade + u_lightColor.rgb * sun * v_color0.a * mix(0.55, 1.0, t) + local), 1.0);
 }

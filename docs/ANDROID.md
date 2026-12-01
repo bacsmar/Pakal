@@ -181,8 +181,8 @@ python android/build_apk.py --game <game> --bundle --release   # signed with the
   9 only https is allowed. On Windows it is WinHTTP (`source/win32/HttpPostImpl.cpp`). The app going to the background and
   coming back are `OSMgr.event_app_paused` / `event_app_resumed` (a game writes there what it must not lose).
 - The picture is drawn smaller than the screen (720 px high, 1080 at Ultra: `PAKAL_RENDER_HEIGHT`) and scaled up to the
-  screen with FSR 1 (EASU rebuilds the edges, RCAS sharpens); the interface is drawn after it, at the screen's size, so its
-  text stays sharp. The game's OPTIONS (menu and pause panel, saved in the profile) turn FSR off: the picture is then drawn
+  screen with Snapdragon GSR 1 (one pass that rebuilds the edges and sharpens; see "Upscalers" below); the interface is
+  drawn after it, at the screen's size, so its text stays sharp. The game's OPTIONS (menu and pause panel, saved in the profile) turn FSR off: the picture is then drawn
   at the screen's height up to the quality's cap (720, 1080 at Ultra) and stretched plainly. `PAKAL_FSR=0` leaves the scaling to the compositor (bilinear, the interface included); it wins over the game's saved FSR option for that launch. The screen's
   size is the window's (it extends under the navigation bar), not the content rect.
 - A 2D game (`PAKAL_NO_3D=1`) is drawn at the screen's own size with no upscaler, and a game option asking for FSR is
@@ -303,14 +303,36 @@ A phone that locks while the game starts takes its window away before bgfx gets 
 again (`NativeWindowManager::setup_window`), with the shape it comes back with. Before, bgfx's render thread used the
 window that was gone and the game crashed in `ANativeWindow_setBuffersGeometry`.
 
+## Upscalers
+
+When the picture is drawn smaller than the screen, one of three scales it up (`source/bgfx/UpscalerChoice.h` decides):
+
+| Upscaler | Passes at the screen's size | What it does | Gets it |
+|---|---|---|---|
+| Bilinear | 1 | a plain stretch | a game with FSR off; the governor's first step down |
+| GSR 1 (Snapdragon Game Super Resolution) | 1 | rebuilds edges and sharpens together; a flat area costs one bilinear read and one gather | a phone's GPU (OpenGL ES 3.1: texture gather) |
+| FSR 1 (AMD FidelityFX Super Resolution) | 2 (EASU, then RCAS) | rebuilds edges, then sharpens | a computer's GPU |
+
+- A game's "FSR" option means the edge upscaler: on a phone GSR, on a computer FSR (`get_edge_upscaler`).
+- FSR is never used on a phone. On a phone's GPU (tiled, short of memory bandwidth) its second full-screen pass and
+  its 12 reads a pixel cost more than the smaller picture saves: a Mali-T880 drew 5 FPS with it at 85% of a 2560x1440
+  screen, where a plain stretch held 60.
+- `PAKAL_UPSCALER=bilinear|gsr` picks one for a launch (when its shaders are there; FSR is never used on a phone's GPU:
+  asked, it gives GSR); the MCP's `set_settings
+  {"upscaler": "gsr"}` changes it live, to compare (`pakal_device.py ab upscaler bilinear gsr`).
+- `PAKAL_SHARPNESS` (stops below the most; `off`) is both upscalers' sharpening: RCAS's amount, GSR's edge sharpness
+  (1 + 2^-stops: 2 at 0 stops, 1 when off).
+- GSR is `source/bgfx/shaders/fs_gsr.sc`, a port of Qualcomm's shader (BSD-3-Clause, `docs/licenses/snapdragon-gsr.txt`).
+  On Android it is built with the ESSL 3.10 profile, with its own copy of the full-screen vertex shader (`vs_post_es31`).
+
 ## The governor
 
 When a phone cannot hold the frame rate (three seconds under 87% of it, or hot), `BgfxGraphicsSystem` steps down, one
-step at a time: first the picture is stretched plainly instead of by FSR (a little sharpness, far cheaper on a phone's
-GPU), then the frame cap one step down (60, 45, 30 by default; a game sets its own, `set_governor_steps`, for example from
+step at a time: first the picture is stretched plainly instead of by the edge upscaler (GSR or FSR: a little sharpness,
+cheaper on a phone's GPU), then the frame cap one step down (60, 45, 30 by default; a game sets its own, `set_governor_steps`, for example from
 its `game/quality.json` "governor"), then a smaller picture. With room to spare (the frame's work fits well inside the next
 step up) it steps back up one step at a time, and a step up that does not hold makes it wait longer before the next try.
-  FSR is tried again once a launch: its cost is the GPU's, which a phone does not let it measure, so a retry that failed
+  The edge upscaler is tried again once a launch: its cost is the GPU's, which a phone does not let it measure, so a retry that failed
   (three seconds at half the frames, a stutter) is not repeated.
 - **What doesn't count:** the first eight seconds of a launch (the menu loading, the driver compiling its first programs),
   the first six seconds after a level loads (a phone's driver draws a new level slowly at first),

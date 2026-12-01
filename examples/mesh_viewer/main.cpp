@@ -161,7 +161,7 @@ public:
 		}
 
 		// MESHVIEWER_GRASS=1: the model stands in a field of the grass made on the GPU (docs/GRASS.md), with a clearing
-		// around it and bare patches, in a light wind; MESHVIEWER_GRASS=hills puts the field on rolling ground, =marsh makes it
+		// around it and bare patches, in a light wind; MESHVIEWER_GRASS=hills puts the field on rolling ground, =swamp makes it
 		// patchy marsh grass (strong clumps of olive, ochre and dead brown, in tufts)
 		if (const char* grass = std::getenv("MESHVIEWER_GRASS"))
 		{
@@ -187,7 +187,7 @@ public:
 					for (int i = 0; i < 64; ++i)
 						field.heights[size_t(j * 64 + i)] = m_ground + 0.6f * std::sin(i * 0.31f) * std::cos(j * 0.23f);
 			}
-			if (std::string(grass) == "marsh")
+			if (std::string(grass) == "swamp")
 			{
 				const float root[3] = { 0.10f, 0.15f, 0.06f }, tip[3] = { 0.40f, 0.50f, 0.20f };
 				std::copy(root, root + 3, field.colorRoot);

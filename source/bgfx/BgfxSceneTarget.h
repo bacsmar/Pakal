@@ -1,7 +1,7 @@
 #pragma once
 // The offscreen targets the 3D scene is drawn into: the post-process target (its depth read by the post pass) and the
 // upscale target (its depth only written). One place makes both, so SceneTargetTests checks the same flags the engine
-// uses (a depth attachment created with bgfx's default attachment flag is refused on every GPU).
+// uses (a depth attachment created with bgfx's default attachment flag was refused on every GPU: 0ef74375).
 #include <bgfx/bgfx.h>
 #include <cstdint>
 

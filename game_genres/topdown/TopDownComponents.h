@@ -80,6 +80,9 @@ namespace Pakal::TopDown
 		void heal(float amount);
 		// Back up with all its health, invincible for a while (the player revived)
 		void revive(float invincibleSeconds) { m_health.current = m_health.maximum; m_invincibleTimer = invincibleSeconds; }
+		// A remote player's (a network game's replica, never stepped): its health and whether it was just hurt, as the server
+		// says
+		void show_remote(float current, bool hurt) { m_health.current = current; m_hurtTimer = hurt ? 0.1f : 0.0f; }
 		bool is_dead() const { return m_health.is_dead(); }
 		float current() const { return m_health.current; }
 		float maximum() const { return m_health.maximum; }
@@ -168,6 +171,8 @@ namespace Pakal::TopDown
 
 		const MeleeRules* melee() const { return m_active && m_active->melee ? &m_active->meleeRules : nullptr; }
 		const GunRules* firearm() const { return m_active && m_active->firearm ? &m_active->gun : nullptr; }
+		// A remote player's (a network game's replica, never stepped): what it holds, as the server says, with no effect
+		void show_remote(const ConsumableRules* rules, float secondsLeft = 0.0f) { m_active = rules; m_secondsLeft = secondsLeft; }
 
 		void update(TopDownGame& game, float dt) override;
 
@@ -201,6 +206,8 @@ namespace Pakal::TopDown
 		virtual float recoil() const = 0;         // 1 right after a shot, back to 0 in a moment
 		virtual float reload_seconds() const = 0; // how long a reload takes
 		virtual float cycle_seconds() const = 0;  // one fire cycle
+		// The carried weapon is a melee one (a machete in the gun's place): the view swings the base weapon's model
+		virtual bool base_melee() const { return false; }
 	};
 
 	// Turns the player's input into movement, facing and the trigger
@@ -214,6 +221,8 @@ namespace Pakal::TopDown
 		Pakal::Vec2 facing() const { return m_facing; }
 		// Turns it to face this way (where it starts, a cut scene); its input turns it again
 		void face(const Pakal::Vec2& direction);
+		// A remote player's (a network game's replica, never stepped): whether it walks and where it aims, as the server says
+		void show_remote(bool moving, const Pakal::Vec2& facing) { m_moving = moving; m_facing = facing; }
 		// A slowing hit (a flash): the player walks at 'factor' of its speed for 'seconds' (a modifier of its speed stat with that
 		// duration, the one of a flash before it replaced; without stats, its move is scaled meanwhile)
 		void slow_down(float factor, float seconds);

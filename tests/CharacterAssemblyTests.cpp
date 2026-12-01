@@ -4,6 +4,7 @@
 #include "CharacterRecipe.h"
 #include "ResourceManager.h"
 #include "bgfx/CharacterAssembly.h"
+#include "bgfx/MeshComponent3D_Bgfx.h"
 
 #include <assimp/scene.h>
 #include <nlohmann/json.hpp>
@@ -43,6 +44,51 @@ namespace
 		return out;
 	}
 
+	// A PNG of one colour, written by hand (stored deflate blocks: no zlib needed)
+	std::vector<uint8_t> solid_png(uint32_t width, uint32_t height, uint8_t r, uint8_t g, uint8_t b)
+	{
+		auto crc = [](const uint8_t* data, size_t size)
+		{
+			uint32_t c = 0xffffffffu;
+			for (size_t i = 0; i < size; ++i)
+			{
+				c ^= data[i];
+				for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
+			}
+			return c ^ 0xffffffffu;
+		};
+		auto be32 = [](std::vector<uint8_t>& out, uint32_t v) { for (int s = 24; s >= 0; s -= 8) out.push_back(uint8_t(v >> s)); };
+		std::vector<uint8_t> png = { 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a };
+		auto chunk = [&](const char* type, const std::vector<uint8_t>& data)
+		{
+			be32(png, uint32_t(data.size()));
+			std::vector<uint8_t> body(type, type + 4);
+			body.insert(body.end(), data.begin(), data.end());
+			png.insert(png.end(), body.begin(), body.end());
+			be32(png, crc(body.data(), body.size()));
+		};
+		std::vector<uint8_t> header;
+		be32(header, width);
+		be32(header, height);
+		header.insert(header.end(), { 8, 2, 0, 0, 0 });   // 8 bits, RGB
+		chunk("IHDR", header);
+		std::vector<uint8_t> raw;
+		for (uint32_t y = 0; y < height; ++y)
+		{
+			raw.push_back(0);   // no filter
+			for (uint32_t x = 0; x < width; ++x) raw.insert(raw.end(), { r, g, b });
+		}
+		uint32_t a = 1, d = 0;
+		for (uint8_t v : raw) { a = (a + v) % 65521; d = (d + a) % 65521; }
+		const uint16_t length = uint16_t(raw.size());
+		std::vector<uint8_t> zlib = { 0x78, 0x01, 1, uint8_t(length), uint8_t(length >> 8), uint8_t(~length), uint8_t(~length >> 8) };
+		zlib.insert(zlib.end(), raw.begin(), raw.end());
+		be32(zlib, (d << 16) | a);
+		chunk("IDAT", zlib);
+		chunk("IEND", {});
+		return png;
+	}
+
 	template <typename T>
 	size_t append(std::vector<uint8_t>& buffer, const std::vector<T>& values)
 	{
@@ -57,7 +103,9 @@ namespace
 	// that moves every vertex 1 m along x when 'shape'
 	// 'extraBone': a fourth bone under the spine ("acc_dyn_1") that only this part has, its third vertex skinned to it;
 	// 'rootScale': the root node scaled (an FBX-born rig at 0.01), the bind matrices made for it
-	void write_part(const std::string& path, float offset, int joint, bool shape, bool extraBone = false, float rootScale = 1.0f)
+	// 'clip': the file carries an animation "wave" (the spine turning), as a rig with its clips does
+	void write_part(const std::string& path, float offset, int joint, bool shape, bool extraBone = false, float rootScale = 1.0f,
+		bool clip = false)
 	{
 		std::vector<uint8_t> buffer;
 		const std::vector<float> positions = { offset, 0, 0, offset + 1, 0, 0, offset, 1, 0 };
@@ -74,13 +122,17 @@ namespace
 		}
 		const size_t pPos = append(buffer, positions), pJoints = append(buffer, joints), pWeights = append(buffer, weights);
 		const size_t pIndices = append(buffer, indices), pMoved = append(buffer, moved), pBind = append(buffer, inverseBind);
+		const std::vector<float> times = { 0.0f, 1.0f }, turns = { 0, 0, 0, 1, 0, 0.7071f, 0, 0.7071f };
+		const size_t pTimes = append(buffer, times), pTurns = append(buffer, turns);
 		nlohmann::json views = nlohmann::json::array({
 			{ { "buffer", 0 }, { "byteOffset", pPos }, { "byteLength", positions.size() * 4 } },
 			{ { "buffer", 0 }, { "byteOffset", pJoints }, { "byteLength", joints.size() * 2 } },
 			{ { "buffer", 0 }, { "byteOffset", pWeights }, { "byteLength", weights.size() * 4 } },
 			{ { "buffer", 0 }, { "byteOffset", pIndices }, { "byteLength", 6 } },
 			{ { "buffer", 0 }, { "byteOffset", pMoved }, { "byteLength", moved.size() * 4 } },
-			{ { "buffer", 0 }, { "byteOffset", pBind }, { "byteLength", inverseBind.size() * 4 } } });
+			{ { "buffer", 0 }, { "byteOffset", pBind }, { "byteLength", inverseBind.size() * 4 } },
+			{ { "buffer", 0 }, { "byteOffset", pTimes }, { "byteLength", times.size() * 4 } },
+			{ { "buffer", 0 }, { "byteOffset", pTurns }, { "byteLength", turns.size() * 4 } } });
 		nlohmann::json accessors = nlohmann::json::array({
 			{ { "bufferView", 0 }, { "componentType", 5126 }, { "count", 3 }, { "type", "VEC3" },
 				{ "min", { offset, 0, 0 } }, { "max", { offset + 1, 1, 0 } } },
@@ -88,7 +140,9 @@ namespace
 			{ { "bufferView", 2 }, { "componentType", 5126 }, { "count", 3 }, { "type", "VEC4" } },
 			{ { "bufferView", 3 }, { "componentType", 5123 }, { "count", 3 }, { "type", "SCALAR" } },
 			{ { "bufferView", 4 }, { "componentType", 5126 }, { "count", 3 }, { "type", "VEC3" }, { "min", { 1, 0, 0 } }, { "max", { 1, 0, 0 } } },
-			{ { "bufferView", 5 }, { "componentType", 5126 }, { "count", jointCount }, { "type", "MAT4" } } });
+			{ { "bufferView", 5 }, { "componentType", 5126 }, { "count", jointCount }, { "type", "MAT4" } },
+			{ { "bufferView", 6 }, { "componentType", 5126 }, { "count", 2 }, { "type", "SCALAR" }, { "min", { 0.0 } }, { "max", { 1.0 } } },
+			{ { "bufferView", 7 }, { "componentType", 5126 }, { "count", 2 }, { "type", "VEC4" } } });
 		nlohmann::json primitive = { { "attributes", { { "POSITION", 0 }, { "JOINTS_0", 1 }, { "WEIGHTS_0", 2 } } }, { "indices", 3 },
 			{ "material", 0 } };
 		nlohmann::json mesh = { { "name", "part" }, { "primitives", nlohmann::json::array({ primitive }) } };
@@ -118,6 +172,12 @@ namespace
 				{ "uri", "data:application/octet-stream;base64," + base64(buffer) } } }) },
 			{ "bufferViews", views },
 			{ "accessors", accessors } };
+		if (clip)
+		{
+			gltf["animations"] = nlohmann::json::array({ { { "name", "wave" },
+				{ "samplers", nlohmann::json::array({ { { "input", 6 }, { "output", 7 }, { "interpolation", "LINEAR" } } }) },
+				{ "channels", nlohmann::json::array({ { { "sampler", 0 }, { "target", { { "node", 1 }, { "path", "rotation" } } } } }) } } });
+		}
 		std::ofstream(path, std::ios::binary) << gltf.dump();
 	}
 
@@ -154,6 +214,7 @@ int main()
 	write_part((dir / "legs.gltf").generic_string(), 5.0f, 0, false);
 	write_part((dir / "pack.gltf").generic_string(), 2.0f, 1, false, true);          // a bone the skeleton lacks
 	write_part((dir / "scaled.gltf").generic_string(), 3.0f, 1, false, false, 0.01f); // a root at 0.01
+	write_part((dir / "rig.gltf").generic_string(), 9.0f, 1, false, false, 1.0f, true); // a skeleton with a clip
 
 	// The recipe's JSON form
 	{
@@ -236,6 +297,148 @@ int main()
 		ok = Pakal::assemble_character(mixed, character, error);
 		check(ok && find_bone(character.scene.get(), "acc_dyn_1") == nullptr && find_bone(character.scene.get(), "hair_dyn_1") == nullptr,
 			"a bone a part brings folds into its parent there, not into the root");
+	}
+
+	// A whole character as the skeleton (its own skinned mesh): its rest pose (here the spine 2 m up, as an exported
+	// character standing in its first frame) is not its bind (its inverse bind matrices: the spine at the origin). The parts
+	// are bound against its bind, so they need no rig file of their own
+	{
+		std::ifstream in((dir / "legs.gltf").generic_string());
+		nlohmann::json gltf = nlohmann::json::parse(in);
+		gltf["nodes"][1]["translation"] = { 0.0, 2.0, 0.0 };
+		std::ofstream((dir / "posed.gltf").generic_string(), std::ios::binary) << gltf.dump();
+		Pakal::CharacterRecipe posed;
+		posed.skeleton = (dir / "posed.gltf").generic_string();
+		posed.parts = { { "torso", (dir / "torso.gltf").generic_string(), "" } };
+		Pakal::AssembledCharacter character;
+		std::string error;
+		const bool ok = Pakal::assemble_character(posed, character, error);
+		const aiBone* spine = ok ? find_bone(character.scene.get(), "spine") : nullptr;
+		check(spine && std::fabs(spine->mOffsetMatrix.b4) < 1e-3f,
+			"a skeleton with a skin of its own binds the parts at its bind pose, not at its rest");
+	}
+
+	// A texture of the recipe's in place of the parts' own (a variant's palette over shared parts)
+	{
+		for (const char* name : { "painted_a", "painted_b" })
+		{
+			std::ifstream in((dir / (std::string(name[8] == 'a' ? "torso" : "legs") + ".gltf")).generic_string());
+			nlohmann::json gltf = nlohmann::json::parse(in);
+			gltf["images"] = nlohmann::json::array({ { { "uri", "atlas/T_Atlas.png" } } });
+			gltf["textures"] = nlohmann::json::array({ { { "source", 0 } } });
+			gltf["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"] = { { "index", 0 } };
+			std::ofstream((dir / (std::string(name) + ".gltf")).generic_string(), std::ios::binary) << gltf.dump();
+		}
+		Pakal::CharacterRecipe painted;
+		std::string error;
+		check(painted.from_json(R"({"parts":[{"file":"painted_a.gltf"},{"file":"painted_b.gltf"}],
+			"textures":{"T_Atlas.png":"palettes/T_Atlas_red.png"}})", dir.generic_string(), error)
+			&& painted.textures.size() == 1, "a recipe reads its textures");
+		Pakal::CharacterRecipe again;
+		check(again.from_json(painted.to_json(), std::string(), error) && again.textures == painted.textures,
+			"its textures write back to the same JSON");
+		Pakal::AssembledCharacter character;
+		const bool ok = Pakal::assemble_character(painted, character, error);
+		check(ok, "a recipe with a texture swap assembles");
+		if (ok)
+		{
+			const aiScene* scene = character.scene.get();
+			// the material's texture files, read by hand (the test links no Assimp of its own): an aiString is its length, then
+			// its characters
+			std::string used;
+			const aiMaterial* material = scene->mMaterials[scene->mMeshes[0]->mMaterialIndex];
+			for (unsigned int k = 0; k < material->mNumProperties; ++k)
+			{
+				const aiMaterialProperty* property = material->mProperties[k];
+				if (std::strcmp(property->mKey.C_Str(), "$tex.file") == 0 && property->mDataLength > 4)
+				{
+					used += std::string(property->mData + 4, property->mDataLength - 5) + ";";
+				}
+			}
+			check(used.find("palettes/T_Atlas_red.png") != std::string::npos, "the parts draw with the recipe's texture");
+			check(scene->mMeshes[0]->mMaterialIndex == scene->mMeshes[1]->mMaterialIndex, "the swapped parts still share one material");
+		}
+	}
+
+	// A pack's atlas embedded in every part (a glTF image with a name), replaced by the recipe's by that name
+	{
+		const std::vector<uint8_t> atlas = solid_png(2, 2, 255, 0, 0), badge = solid_png(4, 4, 0, 255, 0);
+		auto embed = [&](const char* from, const char* to, const char* imageName, const std::vector<uint8_t>& png)
+		{
+			std::ifstream in((dir / from).generic_string());
+			nlohmann::json gltf = nlohmann::json::parse(in);
+			gltf["images"] = nlohmann::json::array({ { { "name", imageName }, { "uri", "data:image/png;base64," + base64(png) } } });
+			gltf["textures"] = nlohmann::json::array({ { { "source", 0 } } });
+			gltf["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"] = { { "index", 0 } };
+			std::ofstream((dir / to).generic_string(), std::ios::binary) << gltf.dump();
+		};
+		embed("torso.gltf", "packed_a.gltf", "T_Pack_ColorMap", atlas);
+		embed("legs.gltf", "packed_b.gltf", "T_Pack_ColorMap", atlas);
+		embed("legs.gltf", "packed_badge.gltf", "T_Badge", badge);
+		Pakal::CharacterRecipe packed;
+		std::string error;
+		packed.from_json(R"({"parts":[{"file":"packed_a.gltf"},{"file":"packed_b.gltf"},{"file":"packed_badge.gltf"}],
+			"textures":{"T_Pack_ColorMap":"palettes/enclave_p1.png"}})", dir.generic_string(), error);
+		Pakal::AssembledCharacter character;
+		const bool ok = Pakal::assemble_character(packed, character, error);
+		check(ok, "a recipe swapping an embedded texture assembles");
+		if (ok)
+		{
+			const aiScene* scene = character.scene.get();
+			auto texture_of = [&](const aiMesh* mesh)
+			{
+				const aiMaterial* material = scene->mMaterials[mesh->mMaterialIndex];
+				for (unsigned int k = 0; k < material->mNumProperties; ++k)
+				{
+					const aiMaterialProperty* property = material->mProperties[k];
+					if (std::strcmp(property->mKey.C_Str(), "$tex.file") == 0 && property->mDataLength > 4)
+						return std::string(property->mData + 4, property->mDataLength - 5);
+				}
+				return std::string();
+			};
+			check(texture_of(scene->mMeshes[0]).find("palettes/enclave_p1.png") != std::string::npos
+				&& texture_of(scene->mMeshes[1]) == texture_of(scene->mMeshes[0]),
+				"the embedded atlas, named by its image, is replaced by the recipe's texture in every part");
+			check(scene->mMeshes[0]->mMaterialIndex == scene->mMeshes[1]->mMaterialIndex, "and those parts still share one material");
+			check(texture_of(scene->mMeshes[2]).rfind("*", 0) == 0, "an embedded texture of another name (a badge) keeps its own");
+			check(scene->mNumTextures == 1 && scene->mTextures[0]->mHeight == 0 && scene->mTextures[0]->mWidth == badge.size(),
+				"the atlas replaced is left out of the model (only the badge is embedded)");
+		}
+	}
+
+	// The skeleton's clips: not copied into each character, borrowed by its model from the skeleton's file (shared)
+	{
+		Pakal::CharacterRecipe onRig;
+		onRig.skeleton = (dir / "rig.gltf").generic_string();
+		onRig.parts = { { "torso", (dir / "torso.gltf").generic_string(), "" }, { "legs", (dir / "legs.gltf").generic_string(), "" } };
+		Pakal::AssembledCharacter character;
+		std::string error;
+		check(Pakal::assemble_character(onRig, character, error) && character.scene && character.scene->mNumAnimations == 0
+			&& character.clipsFrom == onRig.skeleton, "the skeleton's clips are not copied: the character names the file they are in");
+		auto first = Pakal::MeshComponent3D_Bgfx::decode_character(onRig);
+		auto second = Pakal::MeshComponent3D_Bgfx::decode_character(onRig);
+		check(first && second && first->get_animation_count() == 1 && first->find_animation("wave") == 0 && second->find_animation("wave") == 0,
+			"each character's model plays the skeleton's clip, by its name");
+		// borrowing twice (the first part's .clips.json, then the skeleton's clips): both stay alive while the model plays
+		{
+			// (a part of its own: the resource manager remembers that torso.gltf had no .clips.json)
+			std::filesystem::copy_file(dir / "rig.gltf", dir / "rig_b.gltf", std::filesystem::copy_options::overwrite_existing);
+			std::filesystem::copy_file(dir / "torso.gltf", dir / "torso_c.gltf", std::filesystem::copy_options::overwrite_existing);
+			std::ofstream(dir / "torso_c.gltf.clips.json") << R"({ "from": "rig_b.gltf" })";
+			Pakal::CharacterRecipe twice = onRig;
+			twice.parts[0].file = (dir / "torso_c.gltf").generic_string();
+			auto both = Pakal::MeshComponent3D_Bgfx::decode_character(twice);
+			check(both && both->get_animation_count() == 2, "a character borrows its first part's clips and its skeleton's");
+			// both files stay alive while the model plays: the channels of its first clip are the first file's (before, the
+			// second borrow dropped the first, and its clip played freed memory)
+			check(both && both->get_borrowed_clip_files() == 2, "each file borrowed from is kept by the model (the first is not freed by the second)");
+			std::filesystem::remove(dir / "torso_c.gltf.clips.json");
+		}
+		Pakal::forget_character_skeletons();
+		Pakal::CharacterRecipe plain = onRig;
+		plain.skeleton.clear();
+		Pakal::AssembledCharacter noClips;
+		check(Pakal::assemble_character(plain, noClips, error) && noClips.clipsFrom.empty(), "a skeleton with no clips names none");
 	}
 
 	// Over the limit

@@ -63,6 +63,8 @@ namespace Pakal
 		void add_data_event(const std::string& model, const std::string& name, DataEventCallback callback) override;
 		void set_strings(const std::map<std::string, std::string>& strings) override;
 		unsigned add_click_listener(unsigned document, ClickCallback callback) override;
+		unsigned add_drop_listener(unsigned document, DropCallback callback) override;
+		void remove_drop_listener(unsigned listener) override;
 		void remove_click_listener(unsigned listener) override;
 		bool is_over_ui(int x, int y) const override;
 		float dp_ratio() const override;
@@ -77,6 +79,7 @@ namespace Pakal
 
 		class Backend;
 		class ClickListener;
+		class DropListener;
 		struct DataModel;
 
 	private:
@@ -124,6 +127,8 @@ namespace Pakal
 		Rml::Context* m_context = nullptr;
 		std::map<unsigned, Rml::ElementDocument*> m_documents;
 		struct Listener { unsigned document; std::unique_ptr<ClickListener> listener; };
+		struct DropEntry { unsigned document; std::unique_ptr<DropListener> listener; };
+		std::map<unsigned, DropEntry> m_dropListeners;
 		std::map<unsigned, Listener> m_listeners;
 		unsigned m_next_listener = 1;
 		unsigned m_width = 0, m_height = 0;

@@ -10,6 +10,9 @@ Tres horneadas:
   - el cielo (directa y rebotes), sin el sol;
   - el rebote del sol (solo indirecta), sin el cielo;
   - la sombra del sol.
+Each bake then goes through OpenImageDenoise (Blender's compositor): Cycles' bakes are never denoised, and 256 samples
+left grain in the corners and the shade. The baked normal guides it, so a wall's edge and a chart's border stay sharp.
+The plan's "denoise": false turns it off (to compare).
 El atlas sale en PNG: RGB = raíz de ((cielo + rebote del sol) * normalización * 0.5): el juego lo eleva al cuadrado y lo
 duplica (la raíz deja más niveles a lo oscuro, donde el ojo los nota); A = 1 al sol, 0 a la sombra. La normalización deja el piso abierto típico en el ambiente del nivel.
 
@@ -21,7 +24,9 @@ El plan (lightmaps.py lo escribe): {"atlas": N, "samples": N, "sun": {"travel": 
 import argparse
 import json
 import math
+import os
 import sys
+import tempfile
 import time
 
 import bpy
@@ -125,6 +130,64 @@ def drop_faces(obj, materials):
     mesh.free()
 
 
+def denoise(rgb, normal, size, hdr):
+    """One baked layer (size x size x 3, linear) through OpenImageDenoise in a scene of its own: the compositor's Denoise
+    node reads it with the baked normal (in -1..1) and a flat albedo (the atlas holds light, not color), renders it at the
+    atlas's size and the result is read back from a 32-bit EXR, with no view transform on the way."""
+    scene = bpy.data.scenes.new('denoise')
+    camera = bpy.data.objects.new('denoise_camera', bpy.data.cameras.new('denoise_camera'))
+    scene.collection.objects.link(camera)
+    scene.camera = camera
+    scene.render.engine = 'BLENDER_WORKBENCH'
+    scene.render.resolution_x = scene.render.resolution_y = size
+    scene.render.resolution_percentage = 100
+    scene.view_settings.view_transform = 'Standard'
+    scene.view_settings.look = 'None'
+    scene.view_settings.exposure = 0.0
+    scene.view_settings.gamma = 1.0
+    scene.render.image_settings.file_format = 'OPEN_EXR'
+    scene.render.image_settings.color_depth = '32'
+
+    def image(name, data):
+        img = bpy.data.images.new(name, size, size, float_buffer=True, alpha=False)
+        img.colorspace_settings.name = 'Non-Color'
+        rgba = np.ones((size, size, 4), dtype=np.float32)
+        rgba[..., :3] = data
+        img.pixels.foreach_set(rgba.reshape(-1))
+        return img
+
+    color = image('denoise_color', rgb)
+    normals = image('denoise_normal', normal)
+    albedo = image('denoise_albedo', np.full((size, size, 3), 0.8, dtype=np.float32))
+    tree = bpy.data.node_groups.new('denoise', 'CompositorNodeTree')
+    scene.compositing_node_group = tree
+    tree.interface.new_socket('Image', in_out='OUTPUT', socket_type='NodeSocketColor')
+    node = tree.nodes.new('CompositorNodeDenoise')
+    for name, img in (('Image', color), ('Normal', normals), ('Albedo', albedo)):
+        source = tree.nodes.new('CompositorNodeImage')
+        source.image = img
+        tree.links.new(source.outputs['Image'], node.inputs[name])
+    node.inputs['HDR'].default_value = hdr
+    output = tree.nodes.new('NodeGroupOutput')
+    tree.links.new(node.outputs['Image'], output.inputs[0])
+
+    path = os.path.join(tempfile.gettempdir(), f'pakal_denoise_{os.getpid()}.exr')
+    bpy.ops.render.render(scene=scene.name)
+    bpy.data.images['Render Result'].save_render(path, scene=scene)
+    result = bpy.data.images.load(path)
+    result.colorspace_settings.name = 'Non-Color'
+    pixels = np.empty(size * size * 4, dtype=np.float32)
+    result.pixels.foreach_get(pixels)
+    out = pixels.reshape(size, size, 4)[..., :3].copy()
+    for img in (result, color, normals, albedo):
+        bpy.data.images.remove(img)
+    bpy.data.node_groups.remove(tree)
+    bpy.data.objects.remove(camera)
+    bpy.data.scenes.remove(scene)
+    os.remove(path)
+    return np.maximum(out, 0.0)
+
+
 def main():
     args = args_after_dashes()
     plan = json.loads(open(args.plan, encoding='utf-8').read())
@@ -223,9 +286,9 @@ def main():
         obj.select_set(True)
     bpy.context.view_layer.objects.active = receivers[0]
 
-    def bake(kind, passes=None):
+    def bake(kind, passes=None, **extra):
         start = time.time()
-        options = dict(type=kind, uv_layer=uv_name, margin=4, margin_type='EXTEND', use_clear=True, target='IMAGE_TEXTURES')
+        options = dict(type=kind, uv_layer=uv_name, margin=4, margin_type='EXTEND', use_clear=True, target='IMAGE_TEXTURES', **extra)
         if passes:
             options['pass_filter'] = passes
             options['use_selected_to_active'] = False
@@ -246,6 +309,14 @@ def main():
     print('LIGHTMAP baking sun shadow...', flush=True)
     scene.cycles.samples = max(16, plan.get('samples', 256) // 4)
     shadow = bake('SHADOW')
+    if plan.get('denoise', True):
+        print('LIGHTMAP baking normals (to guide the denoiser)...', flush=True)
+        normal = bake('NORMAL', normal_space='OBJECT') * 2.0 - 1.0
+        start = time.time()
+        sky_light = denoise(sky_light, normal, size, True)
+        bounce = denoise(bounce, normal, size, True)
+        shadow = denoise(shadow, normal, size, False)
+        print(f'LIGHTMAP   denoised {time.time() - start:.0f} s', flush=True)
 
     # normalización: la mediana del piso abierto (los rectángulos marcados de referencia) queda en el ambiente del nivel
     indirect = sky_light + bounce

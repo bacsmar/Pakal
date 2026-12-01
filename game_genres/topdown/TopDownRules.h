@@ -33,6 +33,10 @@ namespace Pakal::TopDown
 		float bulletWidth = 50.0f;
 		int pellets = 1;              // bullets per shot (a shotgun fires several: BulletsFired)
 		float spreadDegrees = 0.0f;   // they spread evenly over this whole angle (twice MaxFireSpreadAngle)
+		// Bloom: each shot widens the gun's aim by 'bloomDegrees' (times the shooter's bloom stat), up to
+		// 'bloomMost'; it narrows back 'bloomRecover' degrees a second. A shot leaves at a random angle within it, either
+		// side. 0: every shot straight
+		float bloomDegrees = 0.0f, bloomMost = 0.0f, bloomRecover = 20.0f;
 		// Where in each fire cycle (FireRate long) a shot leaves, 0..1: the fire clip's TriggerTimes over its length. Two
 		// pistols fired together shoot twice per cycle, one shot from each.
 		std::vector<float> triggers{ 0.0f };

@@ -28,6 +28,7 @@ namespace Pakal::TopDown
 		if (os)
 		{
 			m_os = os;
+			m_focused = os->window_focused();   // (made after the window: from what the system said, not assumed)
 			m_focusId = os->event_window_focused.add_listener([this](const bool& focused)
 			{
 				m_focused = focused;

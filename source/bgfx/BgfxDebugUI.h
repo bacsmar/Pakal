@@ -5,6 +5,7 @@
 
 #include <bgfx/bgfx.h>
 
+#include <cstdlib>
 #include <functional>
 #include <mutex>
 #include <vector>
@@ -16,7 +17,9 @@ namespace Pakal
 	// Dear ImGui over bgfx, for development tools: panels that games and the engine register (stats, switches, cheats,
 	// the future level editor). It draws in its own view on top of everything. Hidden until shown: what shows it (a key, a
 	// gesture: IInputManager::event_touch_count) is the game's to choose, the engine binds nothing; PAKAL_DEV_UI=1 shows it from
-	// the start.
+	// the start. Never in a players' copy (QA Q4-1): with PAKAL_RELEASE=1, or on Android without the engine's tools
+	// (build_apk.py --tools), it is forbidden and never shows, whatever a game or the environment asks; a game forbids it too
+	// where its own tools are not allowed (engine_tools_allowed: the store channel).
 	class _PAKALExport BgfxDebugUI
 	{
 	public:
@@ -37,9 +40,16 @@ namespace Pakal
 		unsigned add_panel(Panel panel);
 		void remove_panel(unsigned id);
 
-		void set_visible(bool visible) { m_visible = visible; }
+		void set_visible(bool visible) { m_visible = visible && m_allowed; }
 		bool is_visible() const { return m_visible; }
-		void toggle() { m_visible = !m_visible; }
+		void toggle() { set_visible(!m_visible); }
+
+		// Whether this build may show the panels at all ('release': PAKAL_RELEASE's value): not with "1", and on Android only
+		// in a build with the engine's tools (PAKAL_ENGINE_TOOLS)
+		static bool allowed_in_build(const char* release);
+		// Hides the panels for good (a players' copy): nothing shows them again in this run
+		void forbid() { m_allowed = false; m_visible = false; }
+		bool is_allowed() const { return m_allowed; }
 
 		// While true, the game should ignore the mouse/keys (the pointer is over a window, a text field has focus)
 		bool wants_mouse() const { return m_visible && m_wants_mouse; }
@@ -66,6 +76,7 @@ namespace Pakal
 
 		bool m_initialized = false;
 		bool m_visible = false;
+		bool m_allowed = allowed_in_build(std::getenv("PAKAL_RELEASE"));
 		bool m_wants_mouse = false;
 		bool m_wants_keyboard = false;
 		bgfx::ViewId m_view = 0;

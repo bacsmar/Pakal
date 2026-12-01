@@ -7,6 +7,7 @@
 #include "OSManager.h"
 #include "ResourceManager.h"
 #include "Task.h"
+#include "UiClipMask.h"
 
 #include <RmlUi/Core.h>
 #include <nlohmann/json.hpp>
@@ -154,6 +155,13 @@ namespace Pakal
 				.end();
 			const uint32_t white = 0xffffffff;
 			m_white = bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::RGBA8, 0, bgfx::copy(&white, 4));
+			// the whole screen, for the clip mask's clears (far past any screen's edges: the view's rectangle cuts it)
+			const float far = 32768.0f;
+			const Rml::Vertex quad[4] = {
+				{ { -far, -far }, {}, {} }, { { far, -far }, {}, {} }, { { far, far }, {}, {} }, { { -far, far }, {}, {} } };
+			const int quadIndices[6] = { 0, 1, 2, 0, 2, 3 };
+			m_screen.vertices = bgfx::createVertexBuffer(bgfx::copy(quad, sizeof(quad)), m_layout);
+			m_screen.indices = bgfx::createIndexBuffer(bgfx::copy(quadIndices, sizeof(quadIndices)), BGFX_BUFFER_INDEX32);
 			return true;
 		}
 
@@ -167,6 +175,9 @@ namespace Pakal
 			m_geometries.clear();
 			for (auto& [handle, texture] : m_textures) bgfx::destroy(texture);
 			m_textures.clear();
+			if (bgfx::isValid(m_screen.vertices)) bgfx::destroy(m_screen.vertices);
+			if (bgfx::isValid(m_screen.indices)) bgfx::destroy(m_screen.indices);
+			m_screen = {};
 			if (bgfx::isValid(m_white)) bgfx::destroy(m_white);
 			if (bgfx::isValid(m_u_offset)) bgfx::destroy(m_u_offset);
 			if (bgfx::isValid(m_s_texture)) bgfx::destroy(m_s_texture);
@@ -190,6 +201,8 @@ namespace Pakal
 			m_height = height;
 			m_scissor_on = false;
 			m_has_transform = false;
+			m_clip_on = false;
+			m_clip = UiClipMask();
 		}
 
 		// --- RenderInterface ---
@@ -223,7 +236,43 @@ namespace Pakal
 			bgfx::setIndexBuffer(found->second.indices);
 			bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_MSAA
 				| BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA, BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA));
+			// inside the clip mask only (a transformed element's overflow or clip)
+			if (m_clip_on)
+				bgfx::setStencil(BGFX_STENCIL_TEST_EQUAL | BGFX_STENCIL_FUNC_REF(m_clip.ref()) | BGFX_STENCIL_FUNC_RMASK(0xff)
+					| BGFX_STENCIL_OP_FAIL_S_KEEP | BGFX_STENCIL_OP_FAIL_Z_KEEP | BGFX_STENCIL_OP_PASS_Z_KEEP);
 			bgfx::submit(m_view, m_program);
+		}
+
+		// The clip mask (RmlUi asks for it where a scissor rectangle cannot follow: overflow or clip inside a transform).
+		// Written to the stencil buffer with no colour; UiClipMask plans the draws.
+		void EnableClipMask(bool enable) override { m_clip_on = enable; }
+
+		void RenderToClipMask(Rml::ClipMaskOperation operation, Rml::CompiledGeometryHandle handle, Rml::Vector2f translation) override
+		{
+			auto found = m_geometries.find(handle);
+			if (found == m_geometries.end()) return;
+			const UiClipMask::Op op = operation == Rml::ClipMaskOperation::Set ? UiClipMask::Op::Set
+				: operation == Rml::ClipMaskOperation::SetInverse ? UiClipMask::Op::SetInverse : UiClipMask::Op::Intersect;
+			for (const UiClipMask::Draw& draw : m_clip.apply(op))
+			{
+				const float offset[4] = { draw.fullscreen ? 0.0f : translation.x, draw.fullscreen ? 0.0f : translation.y, 0.0f, 0.0f };
+				bgfx::setUniform(m_u_offset, offset);
+				if (!draw.fullscreen)
+				{
+					if (m_has_transform) bgfx::setTransform(m_transform);
+					if (m_scissor_on) bgfx::setScissor(m_scissor[0], m_scissor[1], m_scissor[2], m_scissor[3]);
+				}
+				bgfx::setTexture(0, m_s_texture, m_white);
+				const Geometry& geometry = draw.fullscreen ? m_screen : found->second;
+				bgfx::setVertexBuffer(0, geometry.vertices);
+				bgfx::setIndexBuffer(geometry.indices);
+				bgfx::setState(BGFX_STATE_MSAA);   // no colour, no depth: the stencil only
+				bgfx::setStencil((draw.testEqual ? BGFX_STENCIL_TEST_EQUAL : BGFX_STENCIL_TEST_ALWAYS)
+					| BGFX_STENCIL_FUNC_REF(draw.ref) | BGFX_STENCIL_FUNC_RMASK(0xff)
+					| BGFX_STENCIL_OP_FAIL_S_KEEP | BGFX_STENCIL_OP_FAIL_Z_KEEP
+					| (draw.increment ? BGFX_STENCIL_OP_PASS_Z_INCR : BGFX_STENCIL_OP_PASS_Z_REPLACE));
+				bgfx::submit(m_view, m_program);
+			}
 		}
 
 		void ReleaseGeometry(Rml::CompiledGeometryHandle handle) override
@@ -366,7 +415,7 @@ namespace Pakal
 			return handle;
 		}
 
-		struct Geometry { bgfx::VertexBufferHandle vertices; bgfx::IndexBufferHandle indices; };
+		struct Geometry { bgfx::VertexBufferHandle vertices = BGFX_INVALID_HANDLE; bgfx::IndexBufferHandle indices = BGFX_INVALID_HANDLE; };
 		BgfxGraphicsSystem* m_graphics;
 		bgfx::ViewId m_view = 0;
 		bgfx::ProgramHandle m_program = BGFX_INVALID_HANDLE;
@@ -383,6 +432,9 @@ namespace Pakal
 		uint16_t m_scissor[4] = {};
 		bool m_has_transform = false;
 		float m_transform[16] = {};
+		Geometry m_screen;   // the whole screen, for the clip mask
+		bool m_clip_on = false;
+		UiClipMask m_clip;
 		std::chrono::steady_clock::time_point m_start;
 	};
 
@@ -609,6 +661,29 @@ namespace Pakal
 		ClickCallback m_callback;
 	};
 
+	// The nearest element with an id, from 'element' up ("" when none has one)
+	static std::string nearest_id(Rml::Element* element)
+	{
+		for (; element; element = element->GetParentNode())
+			if (!element->GetId().empty()) return element->GetId();
+		return std::string();
+	}
+
+	class BgfxRmlUi::DropListener final : public Rml::EventListener
+	{
+	public:
+		explicit DropListener(DropCallback callback) : m_callback(std::move(callback)) {}
+		void ProcessEvent(Rml::Event& event) override
+		{
+			// DragDrop goes to the element under the pointer; the dragged one rides in its parameters
+			auto* dragged = static_cast<Rml::Element*>(event.GetParameter<void*>("drag_element", nullptr));
+			const std::string from = nearest_id(dragged), onto = nearest_id(event.GetTargetElement());
+			if (!from.empty() && !onto.empty() && from != onto) m_callback(from, onto);
+		}
+	private:
+		DropCallback m_callback;
+	};
+
 	// ---------------------------------------------------------------------------------------------------------------
 
 	BgfxRmlUi::BgfxRmlUi(BgfxGraphicsSystem* graphics) : m_graphics(graphics)
@@ -659,6 +734,7 @@ namespace Pakal
 		if (!m_initialized) return;
 		detach_input();
 		m_listeners.clear();
+		m_dropListeners.clear();
 		while (!m_sources.empty()) forget_source(m_sources.begin()->first);
 		m_documents.clear();
 		for (const auto& model : m_models) m_context->RemoveDataModel(model.first);
@@ -803,6 +879,12 @@ namespace Pakal
 			old->RemoveEventListener(Rml::EventId::Click, entry.listener.get());
 			fresh->AddEventListener(Rml::EventId::Click, entry.listener.get());
 		}
+		for (auto& [listener, entry] : m_dropListeners)
+		{
+			if (entry.document != id) continue;
+			old->RemoveEventListener(Rml::EventId::Dragdrop, entry.listener.get());
+			fresh->AddEventListener(Rml::EventId::Dragdrop, entry.listener.get());
+		}
 		old->Close();
 		found->second = fresh;
 		for (const auto& [key, applied] : m_sources[id].applied)
@@ -853,6 +935,15 @@ namespace Pakal
 			{
 				found->second->RemoveEventListener(Rml::EventId::Click, it->second.listener.get());
 				it = m_listeners.erase(it);
+			}
+			else ++it;
+		}
+		for (auto it = m_dropListeners.begin(); it != m_dropListeners.end();)
+		{
+			if (it->second.document == id)
+			{
+				found->second->RemoveEventListener(Rml::EventId::Dragdrop, it->second.listener.get());
+				it = m_dropListeners.erase(it);
 			}
 			else ++it;
 		}
@@ -1141,6 +1232,28 @@ namespace Pakal
 		auto document = m_documents.find(found->second.document);
 		if (document != m_documents.end()) document->second->RemoveEventListener(Rml::EventId::Click, found->second.listener.get());
 		m_listeners.erase(found);
+	}
+
+	unsigned BgfxRmlUi::add_drop_listener(unsigned document, DropCallback callback)
+	{
+		std::lock_guard<std::recursive_mutex> guard(m_lock);
+		auto found = m_documents.find(document);
+		if (found == m_documents.end()) return 0;
+		auto listener = std::make_unique<DropListener>(std::move(callback));
+		found->second->AddEventListener(Rml::EventId::Dragdrop, listener.get());
+		const unsigned id = m_next_listener++;
+		m_dropListeners[id] = DropEntry{ document, std::move(listener) };
+		return id;
+	}
+
+	void BgfxRmlUi::remove_drop_listener(unsigned listener)
+	{
+		std::lock_guard<std::recursive_mutex> guard(m_lock);
+		auto found = m_dropListeners.find(listener);
+		if (found == m_dropListeners.end()) return;
+		auto document = m_documents.find(found->second.document);
+		if (document != m_documents.end()) document->second->RemoveEventListener(Rml::EventId::Dragdrop, found->second.listener.get());
+		m_dropListeners.erase(found);
 	}
 
 	float BgfxRmlUi::dp_ratio() const
