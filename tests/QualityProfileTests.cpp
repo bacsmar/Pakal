@@ -93,6 +93,19 @@ int main()
 	check("a preset reads its legacy keys", read_quality_preset(R"({ "shadowMapMax": 512, "antialias": true })", preset)
 		&& preset.shadowMapMax == 512 && preset.antialias);
 	QualityPreset round = default_quality_preset(Quality::Low);
+	// a negative size is no size: it would wrap to 4294967295 and ask for a 4G shadow map; a huge one stops at the most
+	QualityPreset negative = default_quality_preset(Quality::Medium);
+	read_quality_preset(R"({ "shadowMap": [-1, 99999], "movingOnlyMap": -512 })", negative);
+	check("a negative shadow map size is ignored", negative.shadowMapMin == default_quality_preset(Quality::Medium).shadowMapMin);
+	check("a huge shadow map size stops at the most", negative.shadowMapMax == kMostShadowMap);
+	check("a negative moving-only map is ignored", negative.movingOnlyMap == default_quality_preset(Quality::Medium).movingOnlyMap);
+	QualityPreset negativeKeys = default_quality_preset(Quality::Medium);
+	read_quality_preset(R"({ "shadowMapMin": -4, "shadowMapMax": 2048.5 })", negativeKeys);
+	check("the legacy keys: a negative size ignored", negativeKeys.shadowMapMin == default_quality_preset(Quality::Medium).shadowMapMin);
+	check("the legacy keys: a fraction taken whole", negativeKeys.shadowMapMax == 2048);
+	QualityProfile negativeAo;
+	negativeAo.read(R"({ "ssao": { "divisor": -2, "taps": -1 } })", { "android" });
+	check("the ambient occlusion's negative numbers are ignored", negativeAo.aoDivisor == 2 && negativeAo.aoTaps == 0);
 	check("a preset round-trips", read_quality_preset(quality_preset_json(preset), round) && round.shadowMapMax == 512
 		&& round.antialias && round.postQuality == preset.postQuality && round.movingOnlyMap == preset.movingOnlyMap);
 
