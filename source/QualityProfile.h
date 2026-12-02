@@ -25,6 +25,9 @@ namespace Pakal
 	// "low" ... "extreme" -> its index; anything else -1
 	int quality_index(const std::string& name);
 
+	// The largest shadow map a quality file may ask for (a larger number is read as this one)
+	constexpr uint32_t kMostShadowMap = 16384;
+
 	// What one level draws. The engine's defaults (default_quality_preset) are the base a game's keys go over.
 	struct QualityPreset
 	{

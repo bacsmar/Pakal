@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <limits>
 #include <type_traits>
 
 #if defined(__APPLE__)
@@ -30,10 +31,22 @@ namespace Pakal
 			{
 				if (it->is_boolean()) value = it->get<bool>();
 			}
+			else if constexpr (std::is_unsigned_v<T>)
+			{
+				// a negative number is no size or count (it would wrap to 4294967295): ignored
+				const double number = it->is_number() ? it->template get<double>() : -1.0;
+				if (number >= 0.0) value = static_cast<T>(std::min(number, double(std::numeric_limits<T>::max())));
+			}
 			else if (it->is_number())
 			{
 				value = it->get<T>();
 			}
+		}
+
+		uint32_t map_size(const nlohmann::json& in, uint32_t was)
+		{
+			if (!in.is_number() || in.get<double>() < 0.0) return was;
+			return static_cast<uint32_t>(std::min(in.get<double>(), double(kMostShadowMap)));
 		}
 
 		void lay_preset(const nlohmann::json& in, QualityPreset& p)
@@ -42,12 +55,15 @@ namespace Pakal
 			const auto map = in.find("shadowMap");
 			if (map != in.end() && map->is_array() && map->size() == 2 && (*map)[0].is_number() && (*map)[1].is_number())
 			{
-				p.shadowMapMin = (*map)[0].get<uint32_t>();
-				p.shadowMapMax = (*map)[1].get<uint32_t>();
+				p.shadowMapMin = map_size((*map)[0], p.shadowMapMin);
+				p.shadowMapMax = map_size((*map)[1], p.shadowMapMax);
 			}
 			take(in, "shadowMapMin", p.shadowMapMin);
 			take(in, "shadowMapMax", p.shadowMapMax);
 			take(in, "movingOnlyMap", p.movingOnlyMap);
+			p.shadowMapMin = std::min(p.shadowMapMin, kMostShadowMap);
+			p.shadowMapMax = std::min(p.shadowMapMax, kMostShadowMap);
+			p.movingOnlyMap = std::min(p.movingOnlyMap, kMostShadowMap);
 			take(in, "shadowTaps", p.shadowTaps);
 			take(in, "shadowSpacing", p.shadowSpacing);
 			take(in, "fullCasters", p.fullCasters);
