@@ -77,6 +77,9 @@ set(PAKAL_CHECK_BACKEND_INCLUDES ${CMAKE_COMMAND} -DPAKAL_ROOT=${PAKAL_ROOT} -P 
 add_custom_target(CheckBackendIncludes ALL COMMAND ${PAKAL_CHECK_BACKEND_INCLUDES} VERBATIM)
 if(PAKAL_BUILD_TESTS)
     add_test(NAME BackendIncludes COMMAND ${PAKAL_CHECK_BACKEND_INCLUDES})
+    # the check itself on a small tree: each backend library caught, under each spelling
+    add_test(NAME BackendIncludesTests COMMAND ${CMAKE_COMMAND} -DPAKAL_ROOT=${PAKAL_ROOT}
+        -DWORK=${PAKAL_BINARY_ROOT}/backend-includes-test -P ${PAKAL_ROOT}/tests/BackendIncludesTests.cmake)
     # The C-DAT scan (tools/cdat_scan.py: UI built or styled in a game's code, docs/UI_RELOAD.md), its own tests
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
