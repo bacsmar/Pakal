@@ -4,7 +4,7 @@
 // Purpose: The tool server's safety without sockets (handle_message): remove_tool returns only after a
 //          running call of that tool ends (its owner may then free what the tool captured), a tool that
 //          removes itself does not wait for itself, a replaced tool's running call finishes with the old
-//          one; and the engine's tools never start in a players' copy (engine_tools_allowed), nor do its
+//          one and add_tool waits for it the same way; and the engine's tools never start in a players' copy (engine_tools_allowed), nor do its
 //          development panels show there (BgfxDebugUI::allowed_in_build, forbid).
 ///////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -108,10 +108,29 @@ int main()
 		std::thread mcp([&]() { call(server, "v"); });
 		while (!started) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		server.add_tool("v", { "New", schema, [&](const json&) { ++newRan; return json::object(); } });
+		check(oldEnded == 1, "add_tool replacing a tool returns only after the old one's running call ended");
 		mcp.join();
 		check(oldEnded == 1 && newRan == 0, "the running call ends with the tool it started");
 		call(server, "v");
 		check(newRan == 1, "the next call gets the new tool");
+	}
+
+	// a tool that replaces itself does not wait for itself
+	{
+		McpServer server;
+		std::atomic<int> secondRan{ 0 };
+		server.add_tool("swap", { "Replaces itself", schema, [&](const json&)
+		{
+			server.add_tool("swap", { "Second", schema, [&](const json&) { ++secondRan; return json::object(); } });
+			return json::object();
+		} });
+		std::atomic<bool> done{ false };
+		std::thread mcp([&]() { call(server, "swap"); done = true; });
+		for (int i = 0; i < 200 && !done; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		check(done.load(), "a tool that replaces itself returns (no wait for itself)");
+		if (!done) mcp.detach(); else mcp.join();
+		call(server, "swap");
+		check(secondRan == 1, "the call after it gets the replacement");
 	}
 
 	// a missing argument is the tool's error, with its schema, not the JSON library's exception

@@ -165,10 +165,15 @@ namespace Pakal
 
 	void McpServer::add_tool(const std::string& name, Tool tool)
 	{
-		std::lock_guard<std::recursive_mutex> lock(m_toolsMutex);
+		std::unique_lock<std::recursive_mutex> lock(m_toolsMutex);
 		auto entry = std::make_shared<ToolEntry>();
 		entry->tool = std::move(tool);
-		m_tools[name] = std::move(entry);
+		std::shared_ptr<ToolEntry>& slot = m_tools[name];
+		const std::shared_ptr<ToolEntry> replaced = std::move(slot);
+		slot = std::move(entry);
+		if (!replaced || t_runningTool == replaced.get()) return;
+		// the tool it replaces is let go as remove_tool lets it go: its running calls end first
+		m_toolsIdle.wait(lock, [&replaced]() { return replaced->running == 0; });
 	}
 
 	void McpServer::remove_tool(const std::string& name)
