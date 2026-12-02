@@ -124,7 +124,8 @@ namespace Pakal
 {
 	BgfxGraphicsSystem::BgfxGraphicsSystem(const Settings& settings) : GraphicsSystem(settings),
 		m_resized_callback_id(0), m_destroyed_callback_id(0), m_created_callback_id(0),
-		m_sprite_program(BGFX_INVALID_HANDLE)
+		m_sprite_program(BGFX_INVALID_HANDLE),
+		m_figures([this](std::function<void()> block) { execute_block(block); })
 	{
 		LOG_INFO("[BgfxGraphicsSystem] Constructing bgfx graphics system");
 	}

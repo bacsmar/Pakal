@@ -216,7 +216,9 @@ namespace Pakal
 		// instance of its model's prototype (read once, kept until the system ends); their clips asked for from any thread
 		struct Figure { std::unique_ptr<MeshComponent3D_Bgfx> mesh; std::set<std::string> unknownClips; };
 		using FigureClips = FigureBook<Figure>::Clips;
-		FigureBook<Figure> m_figures{ [this](std::function<void()> block) { execute_block(block); } };
+		// made in the constructor, in the .cpp: Figure holds a MeshComponent3D_Bgfx, which is incomplete here, and GCC builds
+		// a default member initializer's constructor (with the destructors it may need) in every file that includes this one
+		FigureBook<Figure> m_figures;
 		std::unordered_map<std::string, std::unique_ptr<MeshComponent3D_Bgfx>> m_figureModels;
 		std::unique_ptr<class CameraComponent3D_Bgfx> m_stageCamera;
 		// The grass made on the GPU (create_grass): its fields, drawn after the scattered models
