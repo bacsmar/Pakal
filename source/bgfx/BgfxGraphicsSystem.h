@@ -11,6 +11,7 @@
 #pragma once
 #include <unordered_map>
 #include "BgfxGrass.h"
+#include "FigureBook.h"
 #include "FrameTiming.h"
 #include "GraphicsSystem.h"
 #include "ICameraComponent_Bgfx.h"
@@ -211,14 +212,12 @@ namespace Pakal
 		std::unordered_map<ScatterHandle, Scatter> m_scatters;
 		std::unordered_map<std::string, ScatterModel> m_scatterModels;
 		std::atomic<ScatterHandle> m_nextScatter{ 1 };
-		// The figures made through create_figure (graphics thread): each an instance of its model's prototype (read once,
-		// kept until the system ends); their clips, read on the graphics thread and asked for from any
+		// The figures made through create_figure (FigureBook: built and removed on the graphics thread, in order): each an
+		// instance of its model's prototype (read once, kept until the system ends); their clips asked for from any thread
 		struct Figure { std::unique_ptr<MeshComponent3D_Bgfx> mesh; std::set<std::string> unknownClips; };
-		std::unordered_map<FigureHandle, Figure> m_figures;
+		using FigureClips = FigureBook<Figure>::Clips;
+		FigureBook<Figure> m_figures{ [this](std::function<void()> block) { execute_block(block); } };
 		std::unordered_map<std::string, std::unique_ptr<MeshComponent3D_Bgfx>> m_figureModels;
-		std::atomic<FigureHandle> m_nextFigure{ 1 };
-		mutable std::mutex m_figureClipsLock;
-		std::unordered_map<FigureHandle, std::vector<std::pair<std::string, float>>> m_figureClips;
 		std::unique_ptr<class CameraComponent3D_Bgfx> m_stageCamera;
 		// The grass made on the GPU (create_grass): its fields, drawn after the scattered models
 		BgfxGrass m_grass;
