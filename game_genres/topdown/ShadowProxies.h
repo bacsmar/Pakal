@@ -27,8 +27,8 @@ namespace Pakal::TopDown
 		explicit ShadowProxies(const nlohmann::json& rules);
 
 		// The proxy of a model file: "<file without its extension><suffix>.glb" when the file's name starts with one of the
-		// prefixes and that proxy exists (asked once a file, then remembered), else "". Off (always "") with
-		// PAKAL_SHADOW_PROXY=0, to compare. Any thread that loads levels; not thread-safe.
+		// prefixes and that proxy exists (asked once a file, then remembered), else "". Any thread that loads levels; not
+		// thread-safe.
 		std::string proxy_for(const std::string& modelFile);
 
 		bool empty() const { return m_prefixes.empty(); }

@@ -8,6 +8,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <set>
 #include <string>
 
@@ -23,12 +24,19 @@ int main()
 
 	// --- shadow proxies
 	{
+		// no switch in the environment turns them off (ADR-0020: genre code reads no debug toggle from it); a level that
+		// wants none lists no models
+#if defined(_WIN32)
+		_putenv_s("PAKAL_SHADOW_PROXY", "0");
+#else
+		setenv("PAKAL_SHADOW_PROXY", "0", 1);
+#endif
 		const std::set<std::string> files = { "trees/Tree_Big_01_shadow.glb", "trees/Palm_02_shadow.glb" };
 		int asked = 0;
 		Pakal::TopDown::ShadowProxies rules(nlohmann::json::parse(R"({ "suffix": "_shadow", "models": ["Tree_", "Palm_"] })"));
 		rules.set_exists([&](const std::string& path) { ++asked; return files.count(path) > 0; });
 		check(!rules.empty(), "rules with prefixes are not empty");
-		check(rules.proxy_for("trees/Tree_Big_01.gltf") == "trees/Tree_Big_01_shadow.glb", "a tree of a listed prefix gets the proxy beside it");
+		check(rules.proxy_for("trees/Tree_Big_01.gltf") == "trees/Tree_Big_01_shadow.glb", "a tree of a listed prefix gets the proxy beside it, whatever the environment says");
 		check(rules.proxy_for("trees/Palm_02.glb") == "trees/Palm_02_shadow.glb", "... whatever the model's own extension");
 		check(rules.proxy_for("trees/Tree_Small_03.gltf").empty(), "a listed tree without a proxy file casts its own shadow");
 		check(rules.proxy_for("props/Bench_01.gltf").empty(), "a model of no listed prefix gets none");
