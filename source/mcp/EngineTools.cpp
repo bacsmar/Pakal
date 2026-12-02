@@ -46,15 +46,11 @@ namespace Pakal
 			return *graphics;
 		}
 
-		const char* const kQualities[] = { "low", "medium", "high", "ultra", "extreme" };
-
 		Bgfx::Quality quality_named(const std::string& name)
 		{
-			for (int i = 0; i < 5; ++i)
-			{
-				if (name == kQualities[i]) return static_cast<Bgfx::Quality>(i);
-			}
-			throw std::runtime_error("no quality '" + name + "' (low, medium, high, ultra, extreme)");
+			const int index = quality_index(name);
+			if (index < 0) throw std::runtime_error("no quality '" + name + "' (low, medium, high, ultra, extreme)");
+			return static_cast<Bgfx::Quality>(index);
 		}
 
 		// The settings as JSON and back: each field by its name, a field not given left as it is
@@ -72,39 +68,9 @@ namespace Pakal
 			for (size_t i = 0; i < 3; ++i) value[i] = (*it)[i].get<float>();
 		}
 
-		json preset_json(const Bgfx::QualityPreset& p)
-		{
-			json out;
-			field(out, "shadowMapMin", p.shadowMapMin);
-			field(out, "shadowMapMax", p.shadowMapMax);
-			field(out, "movingOnlyMap", p.movingOnlyMap);
-			field(out, "shadowTaps", p.shadowTaps);
-			field(out, "shadowSpacing", p.shadowSpacing);
-			field(out, "fullCasters", p.fullCasters);
-			field(out, "postQuality", p.postQuality);
-			field(out, "cutoutMsaa", p.cutoutMsaa);
-			field(out, "stableSsao", p.stableSsao);
-			field(out, "antialias", p.antialias);
-			field(out, "bloom", p.bloom);
-			field(out, "clouds", p.clouds);
-			return out;
-		}
-
-		void read_preset(const json& in, Bgfx::QualityPreset& p)
-		{
-			read(in, "shadowMapMin", p.shadowMapMin);
-			read(in, "shadowMapMax", p.shadowMapMax);
-			read(in, "movingOnlyMap", p.movingOnlyMap);
-			read(in, "shadowTaps", p.shadowTaps);
-			read(in, "shadowSpacing", p.shadowSpacing);
-			read(in, "fullCasters", p.fullCasters);
-			read(in, "postQuality", p.postQuality);
-			read(in, "cutoutMsaa", p.cutoutMsaa);
-			read(in, "stableSsao", p.stableSsao);
-			read(in, "antialias", p.antialias);
-			read(in, "bloom", p.bloom);
-			read(in, "clouds", p.clouds);
-		}
+		// a level's preset as a quality file writes it, and back (QualityProfile.h: one reader for the files and these tools)
+		json preset_json(const Bgfx::QualityPreset& p) { return json::parse(quality_preset_json(p)); }
+		void read_preset(const json& in, Bgfx::QualityPreset& p) { read_quality_preset(in.dump(), p); }
 
 		json post_json(const Bgfx::PostSettings& p)
 		{
@@ -122,6 +88,8 @@ namespace Pakal
 			field(out, "aoRadius", p.aoRadius);
 			field(out, "aoBias", p.aoBias);
 			field(out, "aoRange", p.aoRange);
+			field(out, "contactReach", p.contactReach);
+			field(out, "contactThickness", p.contactThickness);
 			field(out, "quality", p.quality);
 			field3(out, "fogColor", p.fogColor);
 			field(out, "fogDensity", p.fogDensity);
@@ -150,6 +118,8 @@ namespace Pakal
 			read(in, "aoRadius", p.aoRadius);
 			read(in, "aoBias", p.aoBias);
 			read(in, "aoRange", p.aoRange);
+			read(in, "contactReach", p.contactReach);
+			read(in, "contactThickness", p.contactThickness);
 			read(in, "quality", p.quality);
 			read3(in, "fogColor", p.fogColor);
 			read(in, "fogDensity", p.fogDensity);
@@ -195,9 +165,10 @@ namespace Pakal
 		json settings_json(Bgfx& g)
 		{
 			json presets = json::object();
-			for (int i = 0; i < 5; ++i) presets[kQualities[i]] = preset_json(g.get_quality_preset(static_cast<Bgfx::Quality>(i)));
-			return { { "quality", kQualities[static_cast<int>(g.get_quality())] }, { "presets", presets }, { "post", post_json(g.get_post_process()) },
+			for (int i = 0; i < kQualityLevels; ++i) presets[quality_name(static_cast<Quality>(i))] = preset_json(g.get_quality_preset(static_cast<Quality>(i)));
+			return { { "quality", quality_name(g.get_quality()) }, { "presets", presets }, { "post", post_json(g.get_post_process()) },
 				{ "shadows", shadows_json(g.get_shadows()) }, { "renderScale", g.get_render_scale() }, { "fsr", g.get_fsr() },
+				{ "upscaler", upscaler_name(g.get_upscaler()) }, { "edgeUpscaler", upscaler_name(g.get_edge_upscaler()) },
 				{ "sharpness", g.get_sharpness() }, { "governor", g.get_governor() }, { "governorStatus", g.governor_status() },
 				{ "gpuProfiler", g.get_gpu_profiler() }, { "cameraHeld", g.camera_held() }, { "size", { g.get_width(), g.get_height() } } };
 		}
@@ -264,10 +235,11 @@ namespace Pakal
 				return out;
 			} });
 		server.add_tool("set_settings", { "Changes how the picture is drawn, now. Any of: quality (low..extreme), preset {field: value} (of the quality "
-			"level given, or the current one), post {field: value}, shadows {field: value}, renderScale (0.3..1), fsr, sharpness, governor (on/off), "
-			"gpuProfiler (the GPU's time per pass). Returns the settings after",
+			"level given, or the current one), post {field: value}, shadows {field: value}, renderScale (0.3..1), fsr, upscaler (bilinear, fsr or gsr: the one in use now; the "
+			"governor may change it), sharpness, governor (on/off), gpuProfiler (the GPU's time per pass). Returns the settings after",
 			object_schema({ { "quality", { { "type", "string" } } }, { "preset", { { "type", "object" } } }, { "post", { { "type", "object" } } },
 				{ "shadows", { { "type", "object" } } }, { "renderScale", { { "type", "number" } } }, { "fsr", { { "type", "boolean" } } },
+				{ "upscaler", { { "type", "string" } } },
 				{ "sharpness", { { "type", "number" } } }, { "governor", { { "type", "boolean" } } }, { "gpuProfiler", { { "type", "boolean" } } } }),
 			[e](const json& arguments)
 			{
@@ -300,6 +272,13 @@ namespace Pakal
 						}
 						if (arguments.contains("renderScale")) graphics.set_render_scale(std::clamp(arguments["renderScale"].get<float>(), 0.3f, 1.0f));
 						if (arguments.contains("fsr")) graphics.set_fsr(arguments["fsr"].get<bool>());
+						if (arguments.contains("upscaler"))
+						{
+							const std::string name = arguments["upscaler"].get<std::string>();
+							const Bgfx::Upscaler upscaler = upscaler_named(name.c_str(), Bgfx::Upscaler::Bilinear);
+							if (std::string(upscaler_name(upscaler)) != name) throw std::runtime_error("upscaler: bilinear, fsr or gsr");
+							graphics.set_upscaler(upscaler);
+						}
 						if (arguments.contains("sharpness")) graphics.set_sharpness(arguments["sharpness"].get<float>());
 						if (arguments.contains("governor")) graphics.set_governor(arguments["governor"].get<bool>(), 60);
 						if (arguments.contains("gpuProfiler")) graphics.set_gpu_profiler(arguments["gpuProfiler"].get<bool>());

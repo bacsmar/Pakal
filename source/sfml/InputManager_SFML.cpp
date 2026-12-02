@@ -16,7 +16,7 @@ using namespace Pakal;
 
 namespace
 {
-	std::atomic<bool> s_focused{ true };   // (a window starts focused; the system says so when it changes)
+	std::atomic<bool> s_focused{ true };   // (until a window is made: it says whether it has the focus, the system when it changes)
 }
 
 bool Pakal::WindowFocus_SFML::focused() { return s_focused.load(); }
@@ -34,8 +34,8 @@ InputManager_SFML::InputManager_SFML(OSManager* os_manager) : m_os_manager(os_ma
 
 void InputManager_SFML::initialize()
 {
-	// the keys and the pads are read only while the game's window has the focus (see WindowFocus_SFML)
-	WindowFocus_SFML::set_focused(true);
+	// the keys and the pads are read only while the game's window has the focus (see WindowFocus_SFML: the window says
+	// whether it has it when it is made, and the system when it changes; never assumed here)
 	if (m_os_manager)
 		m_focus_listener = m_os_manager->event_window_focused.add_listener([](const bool& focused) { WindowFocus_SFML::set_focused(focused); });
 	auto keyboard = new Keyboard_SFML();

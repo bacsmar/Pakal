@@ -23,7 +23,6 @@ game_genres/topdown/view/SceneLook.h
 examples/brawler_proto/BrawlerLevelState.cpp
 examples/dungeon_proto/DungeonLevelState.cpp
 examples/zombies_module/CharacterViewer.cpp
-examples/zombies_module/MenuState.cpp
 examples/zombies_module/WorldOverlays.cpp
 examples/zombies_module/ZombiesDevPanel.cpp
 examples/zombies_module/ZombiesHud.cpp

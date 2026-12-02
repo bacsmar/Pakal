@@ -359,7 +359,7 @@ namespace Pakal
 		SpritePhysicsComponent::Settings settings;
 
 		// TODO: Load sprite_physics from file specified in data
-		// For now, caller (ContraGame) will set up physics separately
+		// For now, the caller sets up physics separately
 		// This is just the placeholder architecture
 
 		if (data.has("position")) {

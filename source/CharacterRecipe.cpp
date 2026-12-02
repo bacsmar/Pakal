@@ -63,6 +63,14 @@ namespace Pakal
 				if (it.value().is_number()) shapes[it.key()] = std::clamp(it.value().get<float>(), -1.0f, 2.0f);
 			}
 		}
+		const nlohmann::json textures_ = json.value("textures", nlohmann::json::object());
+		if (textures_.is_object())
+		{
+			for (auto it = textures_.begin(); it != textures_.end(); ++it)
+			{
+				if (it.value().is_string() && !it.key().empty()) textures[it.key()] = resolved(it.value().get<std::string>(), baseDir);
+			}
+		}
 		const nlohmann::json fold = json.value("foldBones", nlohmann::json::array());
 		if (fold.is_array())
 		{
@@ -88,6 +96,7 @@ namespace Pakal
 		}
 		if (!shapes.empty()) json["shapes"] = shapes;
 		if (!foldBones.empty()) json["foldBones"] = foldBones;
+		if (!textures.empty()) json["textures"] = textures;
 		return json.dump(1, '\t');
 	}
 

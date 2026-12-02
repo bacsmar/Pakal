@@ -112,7 +112,7 @@ fires past 41% of its travel) and the top center square restarts (see [ANDROID.m
   upscaler (FSR 1 or bilinear, and its sharpness) when the picture is drawn smaller than the screen, fading. On the
   desktop the picture is drawn at most `PAKAL_RENDER_HEIGHT` lines high (1080 by default, 0: the window's own): a
   taller window (a maximized one) is drawn smaller and scaled up. `PAKAL_RENDER_SCALE=0.67` draws at that share of the
-  window instead (`PAKAL_UPSCALER=bilinear|fsr`, `PAKAL_SHARPNESS` in stops, `off` for no sharpening pass).
+  window instead (`PAKAL_UPSCALER=bilinear|fsr|gsr`, `PAKAL_SHARPNESS` in stops, `off` for no sharpening pass).
 - Both draw in their own views after the 3D picture. On Android the game updates on another thread than the drawing:
   the interface locks its documents, and the Zombies panel locks the level's state.
 
@@ -171,7 +171,7 @@ Engine:
 | `PAKAL_GPU=discrete\|integrated\|nvidia\|amd\|intel\|any` | Which GPU on a computer with two (Direct3D picks the adapter by vendor; the default is the dedicated NVIDIA one, the log names the one in use) |
 | `PAKAL_DEV_UI=1` | Shows the development panels (Dear ImGui) from the start; F1 toggles them (in the Zombies module) |
 | `PAKAL_RENDER_HEIGHT=<lines>` | Desktop: the most lines the picture is drawn at (by default the window's); a taller window gets it scaled up by FSR. Android: the picture's height (720, 1080 at ultra) |
-| `PAKAL_SHARPNESS=<stops>\|off` | FSR's sharpening (RCAS): stops below the most; `off` leaves its pass out |
+| `PAKAL_SHARPNESS=<stops>\|off` | The upscaler's sharpening (FSR's RCAS, GSR's edge sharpness): stops below the most; `off` leaves RCAS's pass out |
 | `ZOMBIES_AO=<strength>` | The screen's ambient occlusion (SSAO). A level with baked light (light probes, a lightmap) has it baked: without this variable SSAO runs only at ultra and extreme (the dev panel can turn it on) |
 | `PAKAL_DEPTH_SORT=0` | Sends solid models by program instead of nearest first (to compare) |
 | `PAKAL_FPS_CAP=<n>`, `PAKAL_VSYNC=0` | The picture's rate on the desktop player (60 by default, 0 = no cap); vsync off |

@@ -788,7 +788,11 @@ def to_gltf(name, materials, tex_dir):
         if 'normal' in spec:
             m['normalTexture'] = {'index': image(spec['normal'])}
         if 'orm' in spec:
-            m['pbrMetallicRoughness']['metallicRoughnessTexture'] = {'index': image(spec['orm'])}
+            # a packed ORM (the packs' T_*_ORM.png): the red is the occlusion, which glTF reads only when the material's
+            # occlusionTexture is the same image (the engine follows it: source/bgfx/GltfPbr.h)
+            orm = image(spec['orm'])
+            m['pbrMetallicRoughness']['metallicRoughnessTexture'] = {'index': orm}
+            m['occlusionTexture'] = {'index': orm}
         if spec.get('alpha'):
             m['alphaMode'] = spec['alpha']
         if spec.get('double'):

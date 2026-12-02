@@ -7,7 +7,6 @@
 #include "ResourceManager.h"
 #include "ZombiesLevelState.h"
 #include "CharacterViewer.h"
-#include "bgfx/BgfxGraphicsSystem.h"
 
 #include <sstream>
 
@@ -93,11 +92,10 @@ namespace Zombies
 
 	void Session::apply_options(Pakal::Engine* engine) const
 	{
-		auto* graphics = engine ? dynamic_cast<Pakal::BgfxGraphicsSystem*>(engine->graphics_system()) : nullptr;
+		auto* graphics = engine ? engine->graphics_system() : nullptr;   // (the engine's interface: never the backend's, ADR-0017)
 		if (!graphics) return;
-		using Quality = Pakal::BgfxGraphicsSystem::Quality;
-		graphics->set_quality(profile.quality < 0 ? Pakal::BgfxGraphicsSystem::default_quality() : static_cast<Quality>(profile.quality));
-		graphics->set_fsr(profile.fsr);
+		graphics->set_quality_level(profile.quality < 0 ? -1 : profile.quality);   // -1: the device's own
+		graphics->set_upscaling(profile.fsr);
 		// the sketch look; ZOMBIES_SKETCH=<strength> to try it
 		float sketch = profile.sketch ? kSketchStrength : 0.0f;
 		if (const char* env = std::getenv("ZOMBIES_SKETCH")) sketch = static_cast<float>(std::atof(env));
@@ -195,7 +193,7 @@ namespace Zombies
 			else if (const char* shot = std::getenv("ZOMBIES_MENU_SHOT"); shot && *shot && !m_shotTaken)
 			{
 				m_shotTaken = true;
-				auto* graphics = static_cast<Pakal::BgfxGraphicsSystem*>(m_engine->graphics_system());
+				auto* graphics = m_engine->graphics_system();
 				const std::string path = shot;
 				graphics->take_screenshot(path);
 			}

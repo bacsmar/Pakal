@@ -67,6 +67,9 @@ namespace Pakal
 		// thread without the graphics system (nullptr when the file cannot be read); upload() makes its GPU resources on the
 		// graphics thread. The result is not drawn by itself: it is a prototype that instances share_from().
 		static std::unique_ptr<MeshComponent3D_Bgfx> decode(const std::string& path);
+		// load_character's half for any thread: the parts assembled and the model built (nullptr, logged, when they cannot
+		// be), upload() then on the graphics thread. A level with many recipes assembles them side by side
+		static std::unique_ptr<MeshComponent3D_Bgfx> decode_character(const struct CharacterRecipe& recipe);
 		bool upload();
 		bool is_skinned() const { return m_skinned; }
 
@@ -135,6 +138,9 @@ namespace Pakal
 		void stop_overlay();
 		bool overlay_playing() const { return m_overlay >= 0 && !m_overlayEnding; }
 		int get_overlay() const { return m_overlay; }
+		// How many files the model's clips are borrowed from and kept alive by it (a .clips.json's, an assembled
+		// character's skeleton): each one's channels are what the model's clips play
+		size_t get_borrowed_clip_files() const { return m_borrowed.size(); }
 		// Length of a clip in seconds (any clip, not only the playing one)
 		double get_clip_length_seconds(int index) const;
 		// A named moment of a clip, in seconds from its start (AnimationMarks.h): as the main clip's playback passes it,
@@ -297,6 +303,9 @@ namespace Pakal
 		static void set_cull_opaque(bool cull);
 		// The baked ambient light (a 3D grid in world space); origin.w is how much of the ambient comes from it, 0 for none
 		static void set_gi_state(bgfx::TextureHandle volume, const float origin[4], const float size[4]);
+		// The environment cube the shiny surfaces reflect (BgfxEnvironment), the reflections' strength (0: off, the flat sky
+		// sheen) and the cube's last mip; an invalid cube turns them off
+		static void set_environment_state(bgfx::TextureHandle cube, float strength, float lastMip);
 		// The level's lightmap atlas (RGB: the square root of half the ambient light, A: the sun's baked visibility) and how
 		// much the baked shadow darkens (0: none). 'relative': the atlas is the light relative to the open floor (1 there), and
 		// scales the probes' ambient instead of replacing it. An invalid texture turns lightmaps off.
@@ -332,6 +341,18 @@ namespace Pakal
 		// simplified, never clustered (a tree's crown keeps its leaves). Else a character casts a simplified mesh and loose
 		// cards a blob. Static models take it when they load
 		static void set_full_shadows(bool full);
+		// Hex-tiling on the detiled grounds (a quality level's hexTiling, QualityProfile.h): three reads that never line up
+		// instead of the second, turned one. Static models and grounds take it at their next draw
+		static void set_hex_tiling(bool on);
+		// The programs with hex-tiling built in, each with the plain one it stands for: a hex-tiled ground draws with them, every
+		// other draw keeps the plain program, which carries none of hex-tiling's code
+		static void set_hex_programs(std::vector<std::pair<bgfx::ProgramHandle, bgfx::ProgramHandle>> programs);
+		// The programs with the plasticine built in, each with the plain one it stands for: a model set_clay shapes draws with
+		// them, every other with the plain program, which carries none of its code
+		static void set_clay_programs(std::vector<std::pair<bgfx::ProgramHandle, bgfx::ProgramHandle>> programs);
+		// u_ground for a material: x, y its detile="a b", z 1 + the hex tiles' turn (detile's third number) when hex-tiling
+		// is on and the material is detiled (0: the plain detile)
+		static void ground_uniform(const float detile[3], bool hexTiling, float out[4]);
 		// One model made of many placed copies of a small static one (a floor's tiles, the props of a room): their vertices
 		// moved where each copy stands, its textures shared. Drawn in one call per material instead of one per copy, and
 		// culled as a whole. The copies must share one model (copies of one prototype) and keep its geometry (a static
@@ -425,7 +446,8 @@ namespace Pakal
 			bool doubleSided = false;
 			float tint[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 			float scroll[2] = { 0.0f, 0.0f };   // its texture slides this much a second (texture widths): water
-			float detile[2] = { 0.0f, 0.0f };   // ground: a second, turned read against its tiling, and macro variation (detile="a b")
+			float detile[3] = { 0.0f, 0.0f, 0.0f };   // ground: a second, turned read against its tiling, macro variation, and
+			                                          // with hex-tiling how far each tile turns (detile="a b [turn]")
 			// ground: up to two other surfaces mixed in patches (mix="<texture> <repeat m> <coverage> <patch m> <softness>",
 			// mix2="..."): their textures and { repeats a meter, coverage, 1 / patch size, softness }
 			bgfx::TextureHandle mixTexture[2] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };
@@ -439,6 +461,9 @@ namespace Pakal
 			// glTF metal-rough materials: the normal map and the ORM texture (occlusion, roughness, metalness)
 			bgfx::TextureHandle normalTexture = BGFX_INVALID_HANDLE;
 			bgfx::TextureHandle ormTexture = BGFX_INVALID_HANDLE;
+			// u_pbr: x 1 = the ORM texture's red is the occlusion, y the metalness factor, z the roughness factor (glTF's,
+			// over the texture; without one, over white). The default keeps a model that says nothing matte and not metal.
+			float pbr[4] = { 1.0f, 0.0f, 1.0f, 0.0f };
 			bool ownsExtraTextures = false;
 			std::string textureName;   // its color texture's file name without the extension (a paint mask names it)
 			unsigned material = 0;     // the file's material it draws (its index and name)
@@ -453,6 +478,10 @@ namespace Pakal
 			int sharesFrom = -1;
 			std::string materialName;
 		};
+		// the program a submesh draws with: its hex-tiled variant when it is a ground hex-tiled now (set_hex_programs)
+		static bgfx::ProgramHandle with_hex(bgfx::ProgramHandle program, const SubMesh& sub);
+		// ... and the one it draws with in the end: its plasticine's when set_clay shapes it, else with_hex's
+		bgfx::ProgramHandle variant_for(bgfx::ProgramHandle program, const SubMesh& sub) const;
 
 		// Optional <model>.materials.xml next to the model:
 		//   <materials><material name="..." blend="opaque|alphatest|alpha|additive|multiply"
@@ -520,8 +549,13 @@ namespace Pakal
 		// the nodes named keep their position tracks (scaled: a taller body's hips), the others play rotations only (their
 		// bone lengths stay the model's). The channels are copied once per file and spec and shared by every model using them.
 		struct BorrowedClips;
-		std::shared_ptr<const BorrowedClips> m_borrowed;
+		// (every file borrowed from: an assembled character borrows its first part's .clips.json and its skeleton's clips,
+		// and the channel maps point into each of them)
+		std::vector<std::shared_ptr<const BorrowedClips>> m_borrowed;
 		void borrow_clips(const std::string& path);
+		// The clips of 'from' added after the model's own, read once per file and spec and shared (a .clips.json's, and an
+		// assembled character's skeleton: AssembledCharacter::clipsFrom); 'translate' empty and 'filter' false: every track
+		void borrow_clips_from(const std::string& from, bool filter, const std::map<std::string, float>& translate, const std::string& who);
 
 		BgfxGraphicsSystem* m_graphics_system;
 		bgfx::VertexBufferHandle m_vertexBuffer;
@@ -554,6 +588,7 @@ namespace Pakal
 		std::unique_ptr<aiScene> m_ownedScene;
 		std::unique_ptr<aiScene> m_assembleInput;   // handed from load_character to load_model
 		bool m_assembleFlipV = false;
+		std::string m_assembleClipsFrom;            // its skeleton's file, whose clips it borrows
 		const aiScene* m_scene;
 		std::vector<PaletteEntry> m_palette;
 		std::unordered_map<std::string, const aiNode*> m_nodesByName;

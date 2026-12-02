@@ -1,4 +1,5 @@
 #include "Meta.h"
+#include "ResourceManager.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -72,13 +73,14 @@ namespace Zombies
 
 	bool Campaign::load(const std::string& path, std::string& error)
 	{
-		std::ifstream in(path);
-		if (!in)
+		bool found = false;
+		const std::string text = ResourceMgr.read_text(path, &found);   // a folder, a zip, the APK
+		if (!found)
 		{
 			error = "cannot open " + path;
 			return false;
 		}
-		const Json json = Json::parse(in, nullptr, false);
+		const Json json = Json::parse(text, nullptr, false);
 		if (json.is_discarded())
 		{
 			error = "bad JSON in " + path;

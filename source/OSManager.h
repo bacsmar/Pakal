@@ -54,6 +54,7 @@ namespace Pakal
 		TaskCompletionSource<WindowArgs> m_windows_setup_task;
 		std::string m_dataFolder = "./";
 		std::string m_language;
+		int m_smallestScreenDp = 0;
 		std::function<bool(const std::string&, const std::string&)> m_share;
 		std::function<bool(const std::string&)> m_openUrl;
 		std::function<bool(const std::string&, const std::string&)> m_shareText;
@@ -70,6 +71,7 @@ namespace Pakal
 	protected:
 		virtual ~OSManager() {}
 		OSManager() = default;
+		std::atomic<bool> m_windowFocused{ true };   // (until a window says otherwise: a platform with no window has the focus)
 	public:
 		static OSManager& instance();
 
@@ -78,6 +80,11 @@ namespace Pakal
 		Event<WindowArgs>	event_window_redraw_needed;
 		Event<WindowArgs>	event_window_resized;
 		Event<bool>		event_window_focused;
+		// The game's window has the focus (what the system said last: when the window was made, and at each change); a
+		// platform says it with set_window_focused, which also raises event_window_focused. Something made after the
+		// window (a level's input) starts from it instead of assuming the focus
+		bool window_focused() const { return m_windowFocused.load(); }
+		void set_window_focused(bool focused) { m_windowFocused.store(focused); event_window_focused(focused); }
 		Event<void>		event_app_finished;
 		Event<void>		event_app_paused;
 		Event<void>		event_app_resumed;
@@ -96,6 +103,10 @@ namespace Pakal
 		// configuration; Windows: the user's locale); empty when it is not known. A game chooses its texts with it.
 		const std::string& language() const { return m_language; }
 		void set_language(const std::string& language) { m_language = language; }
+		// The screen's smallest side in density-independent pixels (Android's smallest width: under 600 a phone, 600 and over
+		// a tablet), set by the platform; 0 when it is not known (a computer's window). A game lays out more on a bigger screen.
+		int smallest_screen_dp() const { return m_smallestScreenDp; }
+		void set_smallest_screen_dp(int dp) { m_smallestScreenDp = dp; }
 		// Hands a file to the person: the platform's "share" (Android: the share sheet, e-mail, chat), set by the platform
 		// with set_share_handler; elsewhere it is only logged (the file is where it was written). False when nothing
 		// took it
@@ -151,4 +162,4 @@ namespace Pakal
 	};
 }
 
-#define OSMgr Pakal::OSManager::instance()
+#define OSMgr Pakal::OSManager::instance()

@@ -26,4 +26,4 @@ cd build-linux/bin   # build-win64\bin on Windows
 - Slow camera movement to expose projection or positioning mistakes.
 - In-memory WAV generation for `SFXComponent` and `MusicComponent`, without external audio assets.
 
-If this lab renders at a sane size but ContraGame looks tiny, ContraGame has a scene-camera world-unit mismatch. If this lab is tiny too, the bug is in the shared sprite/camera pipeline.
+If this lab renders at a sane size but a 2D game looks tiny, that game has a scene-camera world-unit mismatch. If this lab is tiny too, the bug is in the shared sprite/camera pipeline.

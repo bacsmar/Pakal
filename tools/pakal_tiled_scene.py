@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Convert simple Pakal scene JSON files to and from Tiled JSON maps.
 
-The converter is intentionally focused on the current ContraGame scene shape:
+The converter is intentionally focused on the scene shape of the early 2D sample:
 solid-color rectangle entities with SpritePhysicsComponent/SpriteComponent2D and
 a CameraComponent2D entity. Tiled maps use one tile as one Pakal world unit.
 """

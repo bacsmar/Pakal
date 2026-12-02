@@ -1,8 +1,8 @@
 // The scene's offscreen targets (source/bgfx/BgfxSceneTarget.h) are accepted by bgfx's own validation, with the formats
 // and flags the post-process and the upscale use. bgfx runs its Noop renderer, which supports every format: what fails
-// here is the engine's choice of flags, never the GPU. (A depth attachment with bgfx's default flag,
-// auto-generated mips, is refused on every GPU: every post and upscale target failed, and a scaled picture was drawn
-// in a corner of the screen.)
+// here is the engine's choice of flags, never the GPU. (Since 0ef74375 every post and upscale target was refused on
+// every GPU: the depth attachment carried bgfx's default flag, auto-generated mips, and a scaled picture was drawn in
+// a corner of the screen.)
 #include "bgfx/BgfxSceneTarget.h"
 
 #include <cstdio>

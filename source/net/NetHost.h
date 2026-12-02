@@ -49,7 +49,9 @@ namespace Pakal
 		bool listen(uint16_t port, size_t maxPeers, uint8_t channels = 2);
 		// A client: starts connecting (poll() reports Connected, or Disconnected if it fails)
 		bool connect(const std::string& host, uint16_t port, uint8_t channels = 2);
-		void close();
+		// Goodbye to every peer. 'lingerMs' 0: at once (what is still queued may not go out). More: what was sent goes out
+		// first and the peers acknowledge the goodbye, waiting at most that long (a last message that must arrive)
+		void close(uint32_t lingerMs = 0);
 
 		bool is_open() const { return m_host != nullptr; }
 		uint16_t port() const;

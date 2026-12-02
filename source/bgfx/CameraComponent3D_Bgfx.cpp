@@ -96,7 +96,21 @@ namespace Pakal
 		m_viewport[1] = y;
 		m_viewport[2] = width;
 		m_viewport[3] = height;
+		m_viewportSet = true;
 		m_matricesDirty = true;
+	}
+
+	void CameraComponent3D_Bgfx::viewport_for(uint32_t renderWidth, uint32_t renderHeight, int out[4]) const
+	{
+		if (m_viewportSet || renderWidth == 0 || renderHeight == 0)
+		{
+			std::copy(m_viewport, m_viewport + 4, out);
+			return;
+		}
+		out[0] = 0;
+		out[1] = 0;
+		out[2] = int(renderWidth);
+		out[3] = int(renderHeight);
 	}
 
 	void CameraComponent3D_Bgfx::set_position(float x, float y, float z)
@@ -139,15 +153,28 @@ namespace Pakal
 	void CameraComponent3D_Bgfx::update(float deltaTime)
 	{
 		(void)deltaTime;
+		refresh_viewport();
 		if (m_matricesDirty)
 		{
 			update_matrices();
 		}
 	}
 
+	void CameraComponent3D_Bgfx::refresh_viewport()
+	{
+		// the rect for this frame's size (a resized window changes it, and the aspect with it)
+		int rect[4];
+		viewport_for(m_graphics_system ? m_graphics_system->get_width() : 0, m_graphics_system ? m_graphics_system->get_height() : 0, rect);
+		if (!std::equal(rect, rect + 4, m_applied))
+		{
+			std::copy(rect, rect + 4, m_applied);
+			m_matricesDirty = true;
+		}
+	}
+
 	void CameraComponent3D_Bgfx::update_matrices()
 	{
-		const float aspect = m_viewport[3] > 0 ? (float)m_viewport[2] / (float)m_viewport[3] : (16.0f / 9.0f);
+		const float aspect = m_applied[3] > 0 ? (float)m_applied[2] / (float)m_applied[3] : (16.0f / 9.0f);
 		// Right-handed, like the data (Collada, Assimp, level files). bx defaults to left-handed, which
 		// mirrors the image (text reads backwards, left and right swap).
 		bx::mtxProj(m_proj, m_fovYDegrees, aspect, m_nearPlane, m_farPlane, bgfx::getCaps()->homogeneousDepth, bx::Handedness::Right);
@@ -176,13 +203,14 @@ namespace Pakal
 
 	void CameraComponent3D_Bgfx::apply_camera(bgfx::ViewId viewId)
 	{
+		refresh_viewport();
 		if (m_matricesDirty)
 		{
 			update_matrices();
 		}
 
 		bgfx::setViewTransform(viewId, m_view, m_proj);
-		bgfx::setViewRect(viewId, m_viewport[0], m_viewport[1], m_viewport[2], m_viewport[3]);
+		bgfx::setViewRect(viewId, uint16_t(m_applied[0]), uint16_t(m_applied[1]), uint16_t(m_applied[2]), uint16_t(m_applied[3]));
 
 		// the models outside this picture are not drawn
 		float viewProj[16];

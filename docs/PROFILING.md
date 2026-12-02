@@ -32,18 +32,18 @@ last 600), and the renderer times each of its passes on the GPU.
 | `get_stats` | The last second as the profiler records it (below) |
 | `get_profile` `{after}` | The records kept whose `clock` is after `after` (seconds since the game started; -1: all) |
 | `record_start` `{path}` / `record_stop` | A recording into a file of the game's own (PAKAL_PROFILE's format, its summary at the end) |
-| `get_settings` | The quality level, every preset's fields, post-process, shadows, render scale, FSR, sharpness, the governor (and its status), the frame's size |
-| `set_settings` | Any of `quality`, `preset` (`{field: value}`, of the quality given or the current one), `post`, `shadows`, `renderScale` (0.3..1), `fsr`, `sharpness`, `governor`, `gpuProfiler`; applied now, answers the settings after |
+| `get_settings` | The quality level, every preset's fields, post-process, shadows, render scale, FSR (the option), `upscaler` (the one in use: bilinear, fsr, gsr) and `edgeUpscaler` (this GPU's), sharpness, the governor (and its status), the frame's size |
+| `set_settings` | Any of `quality`, `preset` (`{field: value}`, of the quality given or the current one), `post`, `shadows`, `renderScale` (0.3..1), `fsr`, `upscaler` (`bilinear`, `fsr`, `gsr`), `sharpness`, `governor`, `gpuProfiler`; applied now, answers the settings after |
 | `set_camera` `{eye, look}` / `{release: true}` | Holds the camera at a pose (render space: x east, y up, z south; meters) whatever the game does with it, to compare settings on one picture |
 | `screenshot` `{path}` | The next frame as a TGA (a path the game can write) |
 
 A record (`get_stats`, `get_profile`, the recordings) is the profiler's: `t`, `clock`, `fps`, `frame_ms` (`p50`, `p95`,
 `p99`, `max`), `sections` (each `ms_per_frame`, `worst_ms`, `calls`), `counters`, and `info` once. The counters the
 renderer adds: `gpu.frame_ms`, `gpu.view.<pass>_ms` (`main`, `transparent`, `shadow`, `post`, `bloom`, `ao`, `fsr_easu`,
-`fsr_rcas`, `ui`, `debug_ui`...), `gpu.draws`, `gpu.primitives`, `gpu.vertex_buffers` (of bgfx's 4096 handles: the frame's instance buffer grows by
+`fsr_rcas`, `gsr`, `stretch`, `ui`, `debug_ui`...), `gpu.draws`, `gpu.primitives`, `gpu.vertex_buffers` (of bgfx's 4096 handles: the frame's instance buffer grows by
 chunks that each take one), `gpu.grass_dropped` (grass tiles left out for want of room in that buffer), `gpu.textures_mb`, `gpu.targets_mb`, `cpu.submit_ms`,
-`render.width/height/scale/quality/fsr` (`render.fsr`: the upscale in use, which the governor may have traded for a
-plain stretch; `render.fsr_option`: the game's setting), `render.scene_msaa` (1 or 4 samples),
+`render.width/height/scale/quality/fsr` (`render.fsr`: 1 while an edge upscaler is in use, which the governor may have
+traded for a plain stretch; `render.upscaler`: 0 bilinear, 1 FSR, 2 GSR; `render.fsr_option`: the game's setting), `render.scene_msaa` (1 or 4 samples),
 `render.stable_ssao` (1 only while the depth-aware occlusion pass is active), `governor.on`, `governor.cap_fps`; and the profiler's
 `mem.process_mb` and, on Android, `thermal.status`.
 

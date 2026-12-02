@@ -83,7 +83,7 @@ def run_android(args, serial, quality, out):
     adb(serial, 'shell', 'svc', 'power', 'stayon', 'usb', check=False)
     adb(serial, 'shell', 'input', 'keyevent', 'KEYCODE_WAKEUP', check=False)
     adb(serial, 'shell', 'wm', 'dismiss-keyguard', check=False)
-    adb(serial, 'shell', 'am', 'start', '-n', f'{PACKAGE}/.PakalActivity')
+    adb(serial, 'shell', 'am', 'start', '-n', f'{PACKAGE}/org.pakalengine.PakalActivity')   # (the engine's activity class, in every game's package)
     deadline = time.time() + args.seconds + args.skip + 120
     profile = out / f'{serial}.ndjson'
     try:

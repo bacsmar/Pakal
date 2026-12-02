@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <set>
 #include <unordered_map>
 #include <vector>
@@ -154,6 +155,35 @@ namespace Pakal
 		}
 	}
 
+	namespace
+	{
+		// The skeletons read lately, kept for the next characters on them (read only: several workers read one at once)
+		std::mutex g_skeletonsMutex;
+		std::vector<std::pair<std::string, std::shared_ptr<const ReadScene>>> g_skeletons;
+		constexpr size_t kSkeletonsKept = 4;
+
+		std::shared_ptr<const ReadScene> read_skeleton(const std::string& file, std::string& error)
+		{
+			{
+				std::lock_guard<std::mutex> lock(g_skeletonsMutex);
+				for (const auto& [name, kept] : g_skeletons) if (name == file) return kept;
+			}
+			auto made = std::make_shared<ReadScene>();
+			if (!read(file, 0, *made, error)) return nullptr;
+			std::lock_guard<std::mutex> lock(g_skeletonsMutex);
+			for (const auto& [name, kept] : g_skeletons) if (name == file) return kept;   // (read meanwhile by another worker)
+			if (g_skeletons.size() >= kSkeletonsKept) g_skeletons.erase(g_skeletons.begin());
+			g_skeletons.emplace_back(file, made);
+			return made;
+		}
+	}
+
+	void forget_character_skeletons()
+	{
+		std::lock_guard<std::mutex> lock(g_skeletonsMutex);
+		g_skeletons.clear();
+	}
+
 	bool assemble_character(const CharacterRecipe& recipe, AssembledCharacter& out, std::string& error, size_t maxBones)
 	{
 		if (recipe.parts.empty())
@@ -162,8 +192,9 @@ namespace Pakal
 			return false;
 		}
 		const std::string skeletonFile = recipe.skeleton.empty() ? recipe.parts.front().file : recipe.skeleton;
-		ReadScene skeleton;
-		if (!read(skeletonFile, 0, skeleton, error)) return false;
+		const std::shared_ptr<const ReadScene> kept = read_skeleton(skeletonFile, error);
+		if (!kept) return false;
+		const ReadScene& skeleton = *kept;
 		std::vector<ReadScene> parts(recipe.parts.size());
 		for (size_t i = 0; i < recipe.parts.size(); ++i)
 		{
@@ -181,6 +212,40 @@ namespace Pakal
 		clear_meshes(scene->mRootNode);
 		std::unordered_map<std::string, aiMatrix4x4> globals;
 		global_transforms(scene->mRootNode, aiMatrix4x4(), globals);
+		// A skeleton file with a skinned mesh of its own (a whole character lending its bones and clips) says where each
+		// bone stood when that mesh was bound: its rest pose may be another (an exported character standing in its first
+		// frame). The parts are bound against that bind, not against the rest: the mesh's space is its top joint's parent's
+		std::unordered_map<std::string, aiMatrix4x4> skeletonBind;
+		{
+			std::unordered_map<std::string, aiMatrix4x4> skeletonGlobals;
+			global_transforms(skeleton.scene->mRootNode, aiMatrix4x4(), skeletonGlobals);
+			for (unsigned int m = 0; m < skeleton.scene->mNumMeshes; ++m)
+			{
+				const aiMesh* mesh = skeleton.scene->mMeshes[m];
+				if (!mesh->HasBones()) continue;
+				std::set<std::string> names;
+				for (unsigned int b = 0; b < mesh->mNumBones; ++b) names.insert(mesh->mBones[b]->mName.C_Str());
+				// (a skin brought under the skinning limit may have lost some joints between: several joints with no joint
+				// above them, a finger's under a posed hand; the one nearest the scene's root is the skeleton's own)
+				const aiNode* top = nullptr;
+				int topDepth = 0;
+				for (unsigned int b = 0; b < mesh->mNumBones; ++b)
+				{
+					const aiNode* node = skeleton.scene->mRootNode->FindNode(mesh->mBones[b]->mName);
+					if (!node) continue;
+					bool under = false;
+					int depth = 0;
+					for (const aiNode* p = node->mParent; p; p = p->mParent, ++depth) under = under || names.count(p->mName.C_Str()) > 0;
+					if (!under && (!top || depth < topDepth)) { top = node; topDepth = depth; }
+				}
+				if (!top) continue;
+				const aiMatrix4x4 space = top->mParent ? skeletonGlobals[top->mParent->mName.C_Str()] : aiMatrix4x4();
+				for (unsigned int b = 0; b < mesh->mNumBones; ++b)
+				{
+					skeletonBind.emplace(mesh->mBones[b]->mName.C_Str(), space * aiMatrix4x4(mesh->mBones[b]->mOffsetMatrix).Inverse());
+				}
+			}
+		}
 
 		std::vector<aiMesh*> meshes;
 		std::vector<aiMaterial*> materials;
@@ -196,6 +261,7 @@ namespace Pakal
 		size_t grafted = 0;
 		std::set<std::string> shapesUsed;
 		size_t partMeshes = 0;
+		size_t swapped = 0;   // texture references the recipe's "textures" replaced
 
 		for (size_t pi = 0; pi < parts.size(); ++pi)
 		{
@@ -205,10 +271,13 @@ namespace Pakal
 			std::unordered_map<std::string, aiMatrix4x4> partGlobals;
 			global_transforms(part->mRootNode, aiMatrix4x4(), partGlobals);
 
-			// Its embedded textures, each kept once (the same atlas in every part of a pack)
-			std::vector<unsigned int> textureMap(part->mNumTextures);
-			for (unsigned int ti = 0; ti < part->mNumTextures; ++ti)
+			// Its embedded textures, each kept once (the same atlas in every part of a pack), and only the ones a material
+			// draws (an atlas the recipe's "textures" replaces is left out)
+			constexpr unsigned int kNotCopied = ~0u;
+			std::vector<unsigned int> textureMap(part->mNumTextures, kNotCopied);
+			auto scene_texture = [&](unsigned int ti)
 			{
+				if (textureMap[ti] != kNotCopied) return textureMap[ti];
 				const aiTexture* texture = part->mTextures[ti];
 				const uint64_t hash = fnv1a(texture->pcData, texture_bytes(texture));
 				auto found = textureByHash.find(hash);
@@ -219,8 +288,22 @@ namespace Pakal
 					found = textureByHash.emplace(hash, static_cast<unsigned int>(textures.size())).first;
 					textures.push_back(copy);
 				}
-				textureMap[ti] = found->second;
-			}
+				return textureMap[ti] = found->second;
+			};
+			// The recipe's texture for one the part names: a file by its name ("T_Atlas.png"), an embedded one by the name
+			// its file gives it (a glTF image's "name": a pack's atlas embedded in every part)
+			auto swap_for = [&](const std::string& reference) -> const std::string*
+			{
+				std::string name = reference;
+				if (!reference.empty() && reference[0] == '*')
+				{
+					const unsigned int index = static_cast<unsigned int>(std::atoi(reference.c_str() + 1));
+					name = index < part->mNumTextures ? part->mTextures[index]->mFilename.C_Str() : std::string();
+				}
+				if (name.empty()) return nullptr;
+				auto swap = recipe.textures.find(fs::path(name).filename().generic_string());
+				return swap != recipe.textures.end() ? &swap->second : nullptr;
+			};
 
 			// Its materials: texture references made the assembled scene's ("*n" renumbered, files from the first part's
 			// folder), and one kept for all the same (texture, color, blend)
@@ -239,10 +322,16 @@ namespace Pakal
 					aiString path;
 					if (material->GetTexture(type, property->mIndex, &path) != AI_SUCCESS) continue;
 					std::string text = path.C_Str();
-					if (!text.empty() && text[0] == '*')
+					if (const std::string* swap = swap_for(text))
+					{
+						// the recipe's texture in place of the part's own (a variant's palette over shared parts)
+						text = fs::path(*swap).lexically_normal().lexically_relative(labelDir).generic_string();
+						++swapped;
+					}
+					else if (!text.empty() && text[0] == '*')
 					{
 						const unsigned int index = static_cast<unsigned int>(std::atoi(text.c_str() + 1));
-						text = "*" + std::to_string(index < textureMap.size() ? textureMap[index] : index);
+						text = "*" + std::to_string(index < textureMap.size() ? scene_texture(index) : index);
 					}
 					else if (!text.empty() && !fs::path(text).is_absolute())
 					{
@@ -370,7 +459,8 @@ namespace Pakal
 			{
 				auto global = globals.find(bone);
 				if (!meshBound[mi] || global == globals.end()) return fallback;
-				return aiMatrix4x4(global->second).Inverse() * meshBind[mi];
+				auto bind = skeletonBind.find(bone);
+				return aiMatrix4x4(bind != skeletonBind.end() ? bind->second : global->second).Inverse() * meshBind[mi];
 			};
 			std::vector<aiBone*> kept;
 			for (unsigned int b = 0; b < mesh->mNumBones; ++b)
@@ -447,13 +537,7 @@ namespace Pakal
 			aiNode* at = node.empty() ? nullptr : scene->mRootNode->FindNode(node.c_str());
 			attach_mesh(at ? at : scene->mRootNode, mesh);
 		}
-		std::vector<aiAnimation*> animations;
-		for (unsigned int a = 0; a < skeleton.scene->mNumAnimations; ++a)
-		{
-			aiAnimation* animation = nullptr;
-			Assimp::SceneCombiner::Copy(&animation, skeleton.scene->mAnimations[a]);
-			animations.push_back(animation);
-		}
+		// (the skeleton's clips are not copied: the model borrows them from its file, shared by every character on it)
 		if (materials.empty()) materials.push_back(new aiMaterial());
 		// (the materials the meshes use: each a draw call; an importer's default material, used by none, costs nothing)
 		std::set<unsigned int> drawn;
@@ -462,16 +546,17 @@ namespace Pakal
 		scene->mMeshes = release_array(meshes, scene->mNumMeshes);
 		scene->mMaterials = release_array(materials, scene->mNumMaterials);
 		scene->mTextures = release_array(textures, scene->mNumTextures);
-		scene->mAnimations = release_array(animations, scene->mNumAnimations);
 
 		for (const auto& [name, weight] : recipe.shapes)
 		{
 			if (weight != 0.0f && !shapesUsed.count(name)) LOG_WARNING("[CharacterAssembly] no part has the shape '%s'", name.c_str());
 		}
 		char report[256];
-		std::snprintf(report, sizeof(report), "%zu parts, %zu meshes, %zu bones (%zu brought by parts), %zu materials drawn, %zu textures, %u clips",
-			recipe.parts.size(), partMeshes, used.size(), grafted, materialCount, textureCount, scene->mNumAnimations);
+		std::snprintf(report, sizeof(report), "%zu parts, %zu meshes, %zu bones (%zu brought by parts), %zu materials drawn, %zu textures, %u clips%s",
+			recipe.parts.size(), partMeshes, used.size(), grafted, materialCount, textureCount, skeleton.scene->mNumAnimations,
+			swapped ? (", " + std::to_string(swapped) + " texture references swapped").c_str() : "");
 		out.report = report;
+		if (skeleton.scene->mNumAnimations > 0) out.clipsFrom = skeletonFile;
 		out.scene = std::move(scene);
 		return true;
 	}

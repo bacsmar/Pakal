@@ -11,6 +11,7 @@
 #include "GameStateManager.h"
 #include "IUIManager.h"
 #include "IPakalApplication.h"
+#include "LevelDocument.h"
 #include "LogMgr.h"
 #include "ResourceManager.h"
 #include "ZombiesLevelState.h"
@@ -38,6 +39,15 @@ namespace
 		{
 			// ZOMBIES_LEVEL (a debug switch) plays that level on its own; otherwise the game opens on its menu
 			const char* override = std::getenv("ZOMBIES_LEVEL");
+
+			// levels, their parts and their layers through the resource manager (a folder, a zip, the APK): the menu reads
+			// the missions' levels before any is placed, and on Android they are in the APK, which the disk does not see
+			Pakal::LevelDocument::set_file_reader([](const std::string& path, std::string& text)
+			{
+				bool found = false;
+				text = ResourceMgr.read_text(path, &found);
+				return found;
+			});
 
 			// The interface's fonts (Assets/ui/fonts): once for every document
 			if (Pakal::IUIManager* ui = engine.get_ui_manager())
