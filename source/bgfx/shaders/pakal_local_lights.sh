@@ -2,11 +2,13 @@
 #define PAKAL_LOCAL_LIGHTS_SH
 
 // Local lights (LocalLights.h, docs/LIGHTS.md): point lights and spots besides the sun, packed once a frame by
-// pack_local_lights, three vec4 each:
+// pack_local_lights, three vec4 each. Built only into the _lights variants (#define PAKAL_LIGHTS 1 before the include),
+// which the engine draws with on a frame that has a light; the plain lit shaders carry none of it.
 //   [0] xyz position (render space), w 1 / range
 //   [1] rgb color * intensity (* its fade near the reach), w a spot's cos(inner angle), -2 for a point light
 //   [2] xyz a spot's direction, w its cos(outer angle)
-#define PAKAL_LOCAL_LIGHTS 8
+#if PAKAL_LIGHTS
+#define PAKAL_MOST_LOCAL_LIGHTS 8
 uniform vec4 u_localLights[24];
 uniform vec4 u_localLightCount;   // x: how many of them this frame
 
@@ -16,7 +18,7 @@ uniform vec4 u_localLightCount;   // x: how many of them this frame
 vec3 local_lights(vec3 worldPos, vec3 normal, float wrap)
 {
 	vec3 sum = vec3_splat(0.0);
-	for (int i = 0; i < PAKAL_LOCAL_LIGHTS; ++i)
+	for (int i = 0; i < PAKAL_MOST_LOCAL_LIGHTS; ++i)
 	{
 		if (float(i) >= u_localLightCount.x)
 		{
@@ -37,5 +39,6 @@ vec3 local_lights(vec3 worldPos, vec3 normal, float wrap)
 	}
 	return sum;
 }
+#endif // PAKAL_LIGHTS
 
 #endif

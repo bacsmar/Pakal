@@ -118,6 +118,10 @@ namespace Pakal
 		std::vector<std::pair<bgfx::ProgramHandle, bgfx::ProgramHandle>> s_hexPrograms;
 		// the programs with the plasticine built in (fs_mesh_clay), by the ones they stand for (set_clay_programs)
 		std::vector<std::pair<bgfx::ProgramHandle, bgfx::ProgramHandle>> s_clayPrograms;
+		// the programs with the local lights built in (fs_*_lights), by the ones they stand for, and whether this frame has
+		// a light (set_lights_programs, set_frame_lights)
+		std::vector<std::pair<bgfx::ProgramHandle, bgfx::ProgramHandle>> s_lightsPrograms;
+		bool s_frameLights = false;
 		std::atomic<bool> s_keepPick{ false };   // set_keep_pick_geometry
 		float s_cullEye[3] = { 0.0f, 0.0f, 0.0f };   // the camera's position (from its view matrix)
 		// (set by the game's thread, read by the graphics thread's frame: atomics, each value whole)
@@ -3196,6 +3200,27 @@ namespace Pakal
 		s_clayPrograms = std::move(programs);
 	}
 
+	void MeshComponent3D_Bgfx::set_lights_programs(std::vector<std::pair<bgfx::ProgramHandle, bgfx::ProgramHandle>> programs)
+	{
+		s_lightsPrograms = std::move(programs);
+	}
+
+	void MeshComponent3D_Bgfx::set_frame_lights(bool on)
+	{
+		s_frameLights = on;
+	}
+
+	bgfx::ProgramHandle MeshComponent3D_Bgfx::with_lights(bgfx::ProgramHandle program)
+	{
+		// a frame without a local light draws with the program chosen so far, which carries none of their code
+		if (!s_frameLights) return program;
+		for (const auto& [plain, lights] : s_lightsPrograms)
+		{
+			if (plain.idx == program.idx && bgfx::isValid(lights)) return lights;
+		}
+		return program;
+	}
+
 	bgfx::ProgramHandle MeshComponent3D_Bgfx::variant_for(bgfx::ProgramHandle program, const SubMesh& sub) const
 	{
 		// a model of plasticine draws with the program that has it (never instanced: can_instance); else hex-tiling's choice
@@ -3567,7 +3592,7 @@ namespace Pakal
 				bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS
 					| (coverage ? BGFX_STATE_BLEND_ALPHA_TO_COVERAGE : 0) | BGFX_STATE_MSAA | ((sub.doubleSided && !(s_cullOpaque && sub.blend == MaterialBlend::Opaque)) || noCull ? 0ull : BGFX_STATE_CULL_CW));
 			}
-			bgfx::submit(viewId, with_hex(program, sub));
+			bgfx::submit(viewId, with_lights(with_hex(program, sub)));
 			s_passStats[pass].triangles += sub.indexCount / 3 * count;
 		}
 		s_passStats[pass].models += count;
@@ -3830,7 +3855,7 @@ namespace Pakal
 			bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS
 				| (coverage ? BGFX_STATE_BLEND_ALPHA_TO_COVERAGE : 0)
 				| BGFX_STATE_MSAA | ((sub.doubleSided && !(s_cullOpaque && sub.blend == MaterialBlend::Opaque)) || noCull ? 0ull : BGFX_STATE_CULL_CW));
-			bgfx::submit(viewId, variant_for(program, sub), sortDepth);
+			bgfx::submit(viewId, with_lights(variant_for(program, sub)), sortDepth);
 			s_passStats[1].triangles += sub.indexCount / 3 * count;
 		}
 		s_passStats[1].models += count;
@@ -3974,7 +3999,7 @@ namespace Pakal
 			bgfx::setIndexBuffer(m_indexBuffer, sub.indexStart, drawnIndices);
 			bind_material(sub, faded, material);
 			bgfx::setState(state);
-			bgfx::submit(viewId, variant_for(program, sub), sortDepth);
+			bgfx::submit(viewId, with_lights(variant_for(program, sub)), sortDepth);
 			s_passStats[transparentPass ? 2 : 1].triangles += drawnIndices / 3;
 		}
 		++s_passStats[transparentPass ? 2 : 1].models;

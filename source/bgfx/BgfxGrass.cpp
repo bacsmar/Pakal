@@ -114,6 +114,9 @@ namespace Pakal
 		}
 		if (bgfx::isValid(m_program)) bgfx::destroy(m_program);
 		m_program = BGFX_INVALID_HANDLE;
+		if (bgfx::isValid(m_lightsProgram)) bgfx::destroy(m_lightsProgram);
+		m_lightsProgram = BGFX_INVALID_HANDLE;
+		m_frameLights = false;
 	}
 
 	void BgfxGrass::free_field(Field& field)
@@ -284,6 +287,12 @@ namespace Pakal
 		}
 	}
 
+	void BgfxGrass::set_lights_program(bgfx::ProgramHandle program)
+	{
+		if (bgfx::isValid(m_lightsProgram)) bgfx::destroy(m_lightsProgram);
+		m_lightsProgram = program;
+	}
+
 	uint32_t BgfxGrass::render(bgfx::ViewId viewId, const float eye[3], double seconds, const Frame& frame)
 	{
 		m_droppedTiles = 0;
@@ -432,7 +441,7 @@ namespace Pakal
 				// solid and double-sided: the GPU's hidden surface removal culls what is behind
 				bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_MSAA);
 				// nearest rings first (the main view sorts by this depth)
-				bgfx::submit(viewId, m_program, uint32_t(ring));
+				bgfx::submit(viewId, m_frameLights && bgfx::isValid(m_lightsProgram) ? m_lightsProgram : m_program, uint32_t(ring));
 				drawn += blades * tiles;
 			}
 		}

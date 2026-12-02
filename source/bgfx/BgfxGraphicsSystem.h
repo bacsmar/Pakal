@@ -190,6 +190,11 @@ namespace Pakal
 		bool m_reflecting = false;   // this frame reflects the sky (the cube made, a level with reflections): the _env programs
 		bgfx::ProgramHandle lit_program(bgfx::ProgramHandle plain) const;
 		void load_env_programs();
+		// the lit programs' twins with the local lights built in, each by the program it stands for: made the first frame
+		// that has a light, and again for programs made since (load_lights_programs); a game with no light never makes them
+		std::vector<std::pair<bgfx::ProgramHandle, bgfx::ProgramHandle>> m_lights_programs;
+		bool m_lights_stale = true;
+		void load_lights_programs();
 		bgfx::ProgramHandle m_skin_pbr_program = BGFX_INVALID_HANDLE;   // a skinned model with a metal-rough material
 		// The program a model draws with: skinned or not, metal-rough (a normal map) or not
 		bgfx::ProgramHandle program_for(const MeshComponent3D_Bgfx& mesh) const;

@@ -350,6 +350,11 @@ namespace Pakal
 		// The programs with the plasticine built in, each with the plain one it stands for: a model set_clay shapes draws with
 		// them, every other with the plain program, which carries none of its code
 		static void set_clay_programs(std::vector<std::pair<bgfx::ProgramHandle, bgfx::ProgramHandle>> programs);
+		// The programs with the local lights built in, each with the one it stands for (plain, hex-tiled, plasticine or
+		// reflecting), and whether this frame has a light (LocalLights.h): a frame without one draws every model with the
+		// program it had, which carries none of their code
+		static void set_lights_programs(std::vector<std::pair<bgfx::ProgramHandle, bgfx::ProgramHandle>> programs);
+		static void set_frame_lights(bool on);
 		// u_ground for a material: x, y its detile="a b", z 1 + the hex tiles' turn (detile's third number) when hex-tiling
 		// is on and the material is detiled (0: the plain detile)
 		static void ground_uniform(const float detile[3], bool hexTiling, float out[4]);
@@ -482,6 +487,8 @@ namespace Pakal
 		static bgfx::ProgramHandle with_hex(bgfx::ProgramHandle program, const SubMesh& sub);
 		// ... and the one it draws with in the end: its plasticine's when set_clay shapes it, else with_hex's
 		bgfx::ProgramHandle variant_for(bgfx::ProgramHandle program, const SubMesh& sub) const;
+		// ... and, on a frame with a local light, that program's twin with the lights built in (set_lights_programs)
+		static bgfx::ProgramHandle with_lights(bgfx::ProgramHandle program);
 
 		// Optional <model>.materials.xml next to the model:
 		//   <materials><material name="..." blend="opaque|alphatest|alpha|additive|multiply"

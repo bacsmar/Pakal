@@ -1765,6 +1765,11 @@ namespace Pakal
 		MeshComponent3D_Bgfx::set_clay_programs({});
 		destroyProgram(m_mesh_clay_program);
 		destroyProgram(m_skin_clay_program);
+		MeshComponent3D_Bgfx::set_lights_programs({});
+		MeshComponent3D_Bgfx::set_frame_lights(false);
+		for (auto& pair : m_lights_programs) destroyProgram(pair.second);
+		m_lights_programs.clear();
+		m_lights_stale = true;
 		for (auto& pair : m_env_programs) destroyProgram(pair.second);
 		m_env_programs.clear();
 		destroyProgram(m_pbr_hex_env_program);
@@ -2318,9 +2323,50 @@ namespace Pakal
 	{
 		float focus[3];
 		MeshComponent3D_Bgfx::scatter_origin(focus);
-		std::lock_guard<std::mutex> lock(m_local_mutex);
-		const int count = pack_local_lights(m_local_lights, focus, m_local_most, m_local_reach, m_local_fade, m_local_packed);
+		int count = 0;
+		{
+			std::lock_guard<std::mutex> lock(m_local_mutex);
+			count = pack_local_lights(m_local_lights, focus, m_local_most, m_local_reach, m_local_fade, m_local_packed);
+		}
 		m_local_count[0] = static_cast<float>(count);
+		// a frame with a light draws with the _lights programs (made now the first time); one without, with the plain ones
+		if (count > 0 && m_lights_stale) load_lights_programs();
+		MeshComponent3D_Bgfx::set_frame_lights(count > 0);
+		m_grass.set_frame_lights(count > 0);
+	}
+
+	void BgfxGraphicsSystem::load_lights_programs()
+	{
+		m_lights_stale = false;
+		struct Source { bgfx::ProgramHandle program; const char* vs; const char* fs; };
+		std::vector<Source> sources = {
+			{ m_mesh_program, "vs_mesh", "fs_mesh_lights" }, { m_skin_program, "vs_skin", "fs_mesh_lights" },
+			{ m_mesh_inst_program, "vs_mesh_inst", "fs_mesh_lights" }, { m_pbr_program, "vs_pbr", "fs_pbr_lights" },
+			{ m_skin_pbr_program, "vs_skin_pbr", "fs_pbr_lights" }, { m_pbr_inst_program, "vs_pbr_inst", "fs_pbr_lights" },
+			{ m_pbr_hex_program, "vs_pbr", "fs_pbr_hex_lights" }, { m_mesh_hex_program, "vs_mesh", "fs_mesh_hex_lights" },
+			{ m_mesh_clay_program, "vs_mesh", "fs_mesh_clay_lights" }, { m_skin_clay_program, "vs_skin", "fs_mesh_clay_lights" },
+			{ m_pbr_hex_env_program, "vs_pbr", "fs_pbr_hex_env_lights" }, { m_mesh_hex_env_program, "vs_mesh", "fs_mesh_hex_env_lights" } };
+		// the reflections' programs (load_env_programs), found by the plain program they stand for
+		const Source reflecting[] = { { m_pbr_program, "vs_pbr", "fs_pbr_env_lights" },
+			{ m_skin_pbr_program, "vs_skin_pbr", "fs_pbr_env_lights" }, { m_pbr_inst_program, "vs_pbr_inst", "fs_pbr_env_lights" },
+			{ m_mesh_program, "vs_mesh", "fs_mesh_env_lights" }, { m_skin_program, "vs_skin", "fs_mesh_env_lights" },
+			{ m_mesh_inst_program, "vs_mesh_inst", "fs_mesh_env_lights" } };
+		for (const Source& plain : reflecting)
+		{
+			for (const auto& [from, env] : m_env_programs)
+			{
+				if (from.idx == plain.program.idx) sources.push_back({ env, plain.vs, plain.fs });
+			}
+		}
+		for (const Source& source : sources)
+		{
+			if (!bgfx::isValid(source.program)) continue;
+			const bool made = std::any_of(m_lights_programs.begin(), m_lights_programs.end(),
+				[&source](const auto& pair) { return pair.first.idx == source.program.idx; });
+			if (!made) m_lights_programs.push_back({ source.program, load_program(source.vs, source.fs) });
+		}
+		MeshComponent3D_Bgfx::set_lights_programs(m_lights_programs);
+		if (m_grass.available() && !m_grass.has_lights_program()) m_grass.set_lights_program(load_program("vs_grass", "fs_grass_lights"));
 	}
 
 	void BgfxGraphicsSystem::set_light_uniforms()
@@ -2329,7 +2375,8 @@ namespace Pakal
 		set_uniform(m_u_light_color, "u_lightColor", m_light_color);
 		set_uniform(m_u_ambient, "u_ambient", m_ambient);
 		set_uniform(m_u_ambient_ground, "u_ambientGround", m_ambient_ground);
-		if (bgfx::isValid(m_u_local_lights))
+		// only a frame with a light draws with programs that read them (pack_frame_lights)
+		if (bgfx::isValid(m_u_local_lights) && m_local_count[0] > 0.0f)
 		{
 			bgfx::setUniform(m_u_local_lights, m_local_packed, kMostLocalLights * kLocalLightVec4s);
 			set_uniform(m_u_local_count, "u_localLightCount", m_local_count);
@@ -3262,6 +3309,7 @@ namespace Pakal
 		MeshComponent3D_Bgfx::set_hex_programs({ { m_pbr_program, m_pbr_hex_program }, { m_mesh_program, m_mesh_hex_program },
 			{ m_env_programs[0].second, m_pbr_hex_env_program }, { m_env_programs[3].second, m_mesh_hex_env_program } });
 		update_clay_programs();
+		m_lights_stale = true;   // their twins with the local lights, the next frame that has one
 	}
 
 	GraphicsSystem::FigureHandle BgfxGraphicsSystem::create_figure(const std::string& modelPath)
