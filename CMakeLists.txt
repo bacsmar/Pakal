@@ -1019,8 +1019,15 @@ if(PAKAL_BUILD_TESTS)
     add_executable(HexTilingTests ${PAKAL_ROOT}/tests/HexTilingTests.cpp)
     target_include_directories(HexTilingTests PRIVATE ${PAKAL_ROOT}/source)
     target_link_libraries(HexTilingTests Pakal)
-    add_dependencies(HexTilingTests PakalShaders)
-    add_test(NAME HexTilingTests COMMAND HexTilingTests ${PAKAL_SHADER_DIR})
+    if(TARGET PakalShaders)   # without shaderc: the rules alone, no compiled variants to look at
+        add_dependencies(HexTilingTests PakalShaders)
+        add_test(NAME HexTilingTests COMMAND HexTilingTests ${PAKAL_SHADER_DIR})
+    else()
+        add_test(NAME HexTilingTests COMMAND HexTilingTests)
+    endif()
+    # every use of PakalShaders where that target exists (it is made only when shaderc is found)
+    add_test(NAME ShaderTargetGuardTests COMMAND ${CMAKE_COMMAND} -DCMAKE_LISTS=${PAKAL_ROOT}/CMakeLists.txt
+        -P ${PAKAL_ROOT}/tests/ShaderTargetGuardTests.cmake)
     # a glTF material's metal and roughness as assimp gives them (bgfx/GltfPbr.h): assimp 6 moved the texture, and the red
     # channel is the occlusion only when the material says so
     add_executable(GltfPbrTests ${PAKAL_ROOT}/tests/GltfPbrTests.cpp)
