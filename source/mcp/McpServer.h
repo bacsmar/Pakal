@@ -12,8 +12,9 @@
 // never in a players' copy (start_engine_tools).
 //
 // A tool's lifetime: remove_tool returns only after the calls of that tool already running have ended, so a tool may
-// capture what its owner frees right after removing it. Call it from a thread no tool waits for (not the graphics
-// thread: a tool may wait for it); a tool that removes itself does not wait for itself.
+// capture what its owner frees right after removing it; add_tool replacing a tool waits for the old one the same way.
+// Call them from a thread no tool waits for (not the graphics thread: a tool may wait for it); a tool that removes or
+// replaces itself does not wait for itself.
 // Windows sockets or POSIX ones (Android, Linux).
 ///////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -50,7 +51,8 @@ namespace Pakal
 		McpServer(const McpServer&) = delete;
 		McpServer& operator=(const McpServer&) = delete;
 
-		// Before or after start() (a game adds its own when it starts); a name given again replaces the tool
+		// Before or after start() (a game adds its own when it starts); a name given again replaces the tool, and waits for
+		// the old one's running calls to end (see the lifetime above)
 		void add_tool(const std::string& name, Tool tool);
 		// Removes it, and waits for the calls of it already running to end (see the lifetime above)
 		void remove_tool(const std::string& name);
