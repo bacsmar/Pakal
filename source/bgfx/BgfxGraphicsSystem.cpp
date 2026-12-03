@@ -9,6 +9,7 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "BgfxGraphicsSystem.h"
+#include "BgfxSceneTarget.h"
 #include "WorkShare.h"
 #include "BgfxParticleRenderer.h"
 #include <atomic>
@@ -123,7 +124,8 @@ namespace Pakal
 {
 	BgfxGraphicsSystem::BgfxGraphicsSystem(const Settings& settings) : GraphicsSystem(settings),
 		m_resized_callback_id(0), m_destroyed_callback_id(0), m_created_callback_id(0),
-		m_sprite_program(BGFX_INVALID_HANDLE)
+		m_sprite_program(BGFX_INVALID_HANDLE),
+		m_figures([this](std::function<void()> block) { execute_block(block); })
 	{
 		LOG_INFO("[BgfxGraphicsSystem] Constructing bgfx graphics system");
 	}
@@ -218,11 +220,38 @@ namespace Pakal
 			on = want;
 		}
 		m_fsr = on;
-		m_upscaler = on ? Upscaler::Fsr : Upscaler::Bilinear;
-		const float scale = std::clamp(on ? m_settings.fsr_scale : m_settings.plain_scale, 0.25f, 1.0f);
+		m_upscaler = on ? m_edge_upscaler : Upscaler::Bilinear;
+		const float scale = std::clamp(start_scale(on), 0.25f, 1.0f);
 		m_governor.baseScale = scale;
 		set_render_scale(scale);
-		LOG_INFO("[BgfxGraphicsSystem] FSR %s: drawing at %.0f%% of the screen", on ? "on" : "off", scale * 100.0f);
+		LOG_INFO("[BgfxGraphicsSystem] FSR %s: drawing at %.0f%% of the screen, upscaler %s", on ? "on" : "off", scale * 100.0f,
+			upscaler_name(m_upscaler));
+	}
+
+	bool BgfxGraphicsSystem::upscaler_ready(Upscaler upscaler) const
+	{
+		// the plain stretch is EASU's program with its bilinear switch
+		if (!bgfx::isValid(m_easu_program)) return false;
+		if (upscaler == Upscaler::Fsr) return bgfx::isValid(m_rcas_program);
+		if (upscaler == Upscaler::Gsr) return bgfx::isValid(m_gsr_program);
+		return true;
+	}
+
+	void BgfxGraphicsSystem::set_upscaler(Upscaler upscaler)
+	{
+		const bool gles = bgfx::getRendererType() == bgfx::RendererType::OpenGLES;
+		if (!upscaler_allowed(gles, upscaler))
+		{
+			LOG_WARNING("[BgfxGraphicsSystem] Upscaler %s asked: never on a phone's GPU, %s instead", upscaler_name(upscaler),
+				upscaler_name(m_edge_upscaler));
+			upscaler = m_edge_upscaler;
+		}
+		if (!upscaler_ready(upscaler))
+		{
+			LOG_WARNING("[BgfxGraphicsSystem] Upscaler %s asked, not available here: the plain stretch", upscaler_name(upscaler));
+			upscaler = Upscaler::Bilinear;
+		}
+		m_upscaler = upscaler;
 	}
 
 	std::string BgfxGraphicsSystem::governor_status() const
@@ -252,9 +281,12 @@ namespace Pakal
 
 	// Once a second: too slow for 3 seconds in a row -> a step down (60 -> 30 FPS, then 12% less render scale, down to half
 	// the screen); room to spare for 20 seconds -> a step up (the scale 30 s after the last step down, the cap last and 2
-	// minutes after). A thermal status counts as too slow by set_governor_thermal's rule. The room to spare is the game thread's work
-	// (the GPU's is not measured on phones): a step up that does not hold for a minute doubles the waits (up to 8 times),
-	// so a phone that cannot keep 60 stops trying, and one that can stays there.
+	// minutes after). A thermal status counts as too slow by set_governor_thermal's rule. The room to spare is the frame's
+	// work without the wait for the screen, or the GPU's time when its timer is there (GovernorRules.h): a step up that
+	// does not hold for a minute doubles the waits (up to 8 times), so a phone that cannot keep 60 stops trying, and one
+	// that can stays there. With everything back and room still to spare, the picture grows past its start, up to the
+	// level's renderScale or, when the GPU's time is measured, the platform's plain share (governor_top_scale). Without
+	// the GPU's timer, two steps up that do not hold end the tries until the next level (governor_may_climb).
 	void BgfxGraphicsSystem::set_governor_steps(std::vector<unsigned> steps)
 	{
 		steps.erase(std::remove_if(steps.begin(), steps.end(), [](unsigned fps) { return fps < 10 || fps > 240; }), steps.end());
@@ -304,10 +336,11 @@ namespace Pakal
 		// a 2016 phone: 16 FPS with it, 28 stretched plainly), so the picture is stretched plainly from the start, not after the
 		// governor's wait and three slow seconds; and it starts at 40% (the S7, fill-bound: 28 FPS at 50%, 41 at 40%: a
 		// steady 30 needs that room, a frame a little over 33 ms waits for the next vsync)
-		if (g.enabled && m_quality == Quality::Low && !g.lowestSet && is_upscaling())
+		// (unless the game's lowest level says how much of the screen it draws: a light game's low is not an old phone's)
+		if (g.enabled && m_quality == Quality::Low && !g.lowestSet && is_upscaling() && m_presets[size_t(Quality::Low)].renderScale <= 0.0f)
 		{
 			g.lowestSet = true;
-			if (m_upscaler == Upscaler::Fsr)
+			if (is_edge_upscaler(m_upscaler))
 			{
 				m_upscaler = Upscaler::Bilinear;
 				g.fsrDropped = true;
@@ -319,7 +352,11 @@ namespace Pakal
 			}
 			LOG_INFO("[Governor] the lowest quality: the picture stretched plainly instead of FSR, render scale %.0f%%", g.baseScale * 100.0f);
 		}
-		if (loading) g.warmup = 6;
+		if (loading)
+		{
+			g.warmup = 6;
+			g.failedClimbs = 0;   // a new level: its own tries
+		}
 		const bool warming = g.warmup > 0;
 		if (warming) --g.warmup;
 		if (!g.enabled || loading || warming || m_governorHeld)
@@ -352,13 +389,26 @@ namespace Pakal
 		{
 			g.slow = g.spare = 0;
 			g.secondsSinceDown = 0.0;
-			if (g.secondsSinceUp < 60.0) g.backoff = std::min(8.0, g.backoff * 2.0);   // the last step up did not hold
-			if (lower > 0 && m_upscaler == Upscaler::Fsr && is_upscaling())
+			if (g.secondsSinceUp < 60.0)
+			{
+				// the last step up did not hold
+				g.backoff = std::min(8.0, g.backoff * 2.0);
+				if (++g.failedClimbs == 2 && !g.gpuMeasured)
+					LOG_INFO("[Governor] two steps up did not hold and this GPU has no timer: no more tries until the next level");
+			}
+			if (lower > 0 && is_edge_upscaler(m_upscaler) && is_upscaling())
 			{
 				// the cheapest step first: a little sharpness instead of half the frames
+				LOG_INFO("[Governor] %.0f FPS (thermal %d): the picture stretched plainly instead of %s", g.lastFps, g.thermal,
+					upscaler_name(m_upscaler));
 				m_upscaler = Upscaler::Bilinear;
 				g.fsrDropped = true;
-				LOG_INFO("[Governor] %.0f FPS (thermal %d): the picture stretched plainly instead of FSR", g.lastFps, g.thermal);
+			}
+			else if (!g.cutoutEffectsDropped && ((m_post_active && m_post_msaa) || (m_upscale_active && m_frame_msaa)
+				|| (m_ao_active && stable_ssao_enabled())))
+			{
+				g.cutoutEffectsDropped = true;
+				LOG_INFO("[Governor] %.0f FPS (thermal %d): lighter cutout and SSAO rendering", g.lastFps, g.thermal);
 			}
 			else if (lower > 0)
 			{
@@ -373,7 +423,7 @@ namespace Pakal
 				LOG_INFO("[Governor] %.0f FPS at %u (thermal %d): render scale %.0f%%", g.lastFps, g.cap, g.thermal, std::max(lowest, scale * 0.88f) * 100.0f);
 			}
 		}
-		else if (g.spare >= 20)
+		else if (g.spare >= 20 && governor_may_climb(g.gpuMeasured, g.failedClimbs))
 		{
 			g.spare = 0;
 			if (scale < g.baseScale - 0.01f && g.secondsSinceDown > 30.0 * g.backoff)
@@ -381,6 +431,13 @@ namespace Pakal
 				g.secondsSinceUp = 0.0;
 				set_render_scale(std::min(g.baseScale, scale / 0.88f));
 				LOG_INFO("[Governor] room to spare (%.1f ms a frame): render scale %.0f%%", g.lastWorkMs, std::min(g.baseScale, scale / 0.88f) * 100.0f);
+			}
+			else if (g.cutoutEffectsDropped && scale >= g.baseScale - 0.01f && g.cap == g.maxFps
+				&& g.lastFps >= g.cap * 0.95 && g.secondsSinceDown > 120.0 * g.backoff)
+			{
+				g.cutoutEffectsDropped = false;
+				g.secondsSinceUp = 0.0;
+				LOG_INFO("[Governor] room to spare: cutout and SSAO quality restored");
 			}
 			else if (scale >= g.baseScale - 0.01f && higher > 0 && g.secondsSinceDown > 120.0 * g.backoff)
 			{
@@ -390,13 +447,22 @@ namespace Pakal
 				set_target_fps(higher);
 				LOG_INFO("[Governor] room to spare (%.1f ms a frame): trying %u FPS", g.lastWorkMs, higher);
 			}
+			else if (const float top = governor_top_scale(g.baseScale, m_presets[size_t(m_quality)].renderScale, m_settings.plain_scale, g.gpuMeasured);
+				can_upscale() && scale >= g.baseScale - 0.01f && scale < top - 0.01f && g.cap >= g.maxFps && !g.cutoutEffectsDropped
+				&& g.secondsSinceDown > 60.0 * g.backoff)
+			{
+				// everything back, and still room: a bigger picture than the start, up to what the level or the GPU's timer allows
+				g.secondsSinceUp = 0.0;
+				set_render_scale(std::min(top, scale / 0.88f));
+				LOG_INFO("[Governor] room to spare (%.1f ms a frame): render scale %.0f%% (above the start)", g.lastWorkMs, std::min(top, scale / 0.88f) * 100.0f);
+			}
 			else if (g.fsrDropped && m_quality != Quality::Low && g.fsrRetries < 1 && g.cap >= g.maxFps && g.secondsSinceDown > 60.0 * g.backoff)
 			{
 				g.secondsSinceUp = 0.0;
 				g.fsrDropped = false;
 				++g.fsrRetries;
-				m_upscaler = Upscaler::Fsr;
-				LOG_INFO("[Governor] room to spare (%.1f ms a frame): FSR again", g.lastWorkMs);
+				m_upscaler = m_edge_upscaler;
+				LOG_INFO("[Governor] room to spare (%.1f ms a frame): %s again", g.lastWorkMs, upscaler_name(m_upscaler));
 			}
 		}
 	}
@@ -486,7 +552,6 @@ namespace Pakal
 			}
 		}
 #endif
-		if (const char* mode = std::getenv("PAKAL_UPSCALER")) m_upscaler = std::string(mode) == "bilinear" ? Upscaler::Bilinear : Upscaler::Fsr;
 		// stops below the most sharpening; "off": none, and no RCAS pass at all (EASU writes the screen)
 		if (const char* sharp = std::getenv("PAKAL_SHARPNESS")) m_sharpness = std::string(sharp) == "off" ? -1.0f : static_cast<float>(std::atof(sharp));
 		if (is_upscaling())
@@ -571,6 +636,10 @@ namespace Pakal
 		}
 
 		LOG_INFO("[BgfxGraphicsSystem] bgfx initialized successfully (quality %s)", quality_name(m_quality));
+		// (a launch's switch holds before any quality level is applied: a tool that never sets one still compares with it)
+		reflections_override(m_reflections);
+		contact_shadows_override(m_contact_shadows);
+		if (const char* text = std::getenv("PAKAL_HEX_TILING")) MeshComponent3D_Bgfx::set_hex_tiling(std::string(text) != "0");
 		// Text overlay for draw_text (HUD and debug messages)
 		// Performance runs (PAKAL_FPS_LOG) also time every view on the GPU
 		bgfx::setDebug(BGFX_DEBUG_TEXT | (std::getenv("PAKAL_FPS_LOG") ? BGFX_DEBUG_PROFILER : 0));
@@ -604,7 +673,24 @@ namespace Pakal
 		for (int i = 0; i < 5; ++i) m_u_fsr[i] = bgfx::createUniform(fsrNames[i], bgfx::UniformType::Vec4);
 		m_s_fsr_input = bgfx::createUniform("s_fsrInput", bgfx::UniformType::Sampler);
 		m_easu_program = load_program("vs_post", "fs_fsr_easu");
-		m_rcas_program = load_program("vs_post", "fs_fsr_rcas");
+		// GSR needs texture gather (ESSL 3.10 on OpenGL ES, whose vertex shader must be of the same version)
+		const bool gles = bgfx::getRendererType() == bgfx::RendererType::OpenGLES;
+		// FSR's sharpening pass: not on a phone's GPU, where FSR is never used (UpscalerChoice.h, upscaler_allowed)
+		if (upscaler_allowed(gles, Upscaler::Fsr)) m_rcas_program = load_program("vs_post", "fs_fsr_rcas");
+		m_u_gsr[0] = bgfx::createUniform("u_gsr0", bgfx::UniformType::Vec4);
+		m_u_gsr[1] = bgfx::createUniform("u_gsr1", bgfx::UniformType::Vec4);
+		m_s_gsr_input = bgfx::createUniform("s_gsrInput", bgfx::UniformType::Sampler);
+		if (!gles || (bgfx::getCaps()->supported & BGFX_CAPS_COMPUTE))   // (compute: OpenGL ES 3.1, as gather)
+			m_gsr_program = load_program(gles ? "vs_post_es31" : "vs_post", "fs_gsr");
+		{
+			// the edge upscaler by the GPU's kind (UpscalerChoice.h); PAKAL_UPSCALER=bilinear|fsr|gsr picks one for a launch
+			const char* forced = std::getenv("PAKAL_UPSCALER");
+			m_edge_upscaler = edge_upscaler(gles, upscaler_ready(Upscaler::Gsr), upscaler_ready(Upscaler::Fsr), forced);
+			if (forced || is_edge_upscaler(m_upscaler)) m_upscaler = m_edge_upscaler;
+			LOG_INFO("[BgfxGraphicsSystem] Edge upscaler: %s (GSR %s, FSR %s), in use: %s", upscaler_name(m_edge_upscaler),
+				upscaler_ready(Upscaler::Gsr) ? "ready" : "missing", upscaler_ready(Upscaler::Fsr) ? "ready" : "missing",
+				upscaler_name(m_upscaler));
+		}
 
 		// Setup main view
 		bgfx::setViewClear(m_main_view_id, 
@@ -628,6 +714,12 @@ namespace Pakal
 		LOG_INFO("[BgfxGraphicsSystem] Terminating bgfx graphics system");
 
 		release_preloaded();   // (its textures, before bgfx goes)
+		m_scatters.clear();    // (the ground cover a level left: its GPU resources, before bgfx goes)
+		m_grass.destroy();     // (the grass fields, and the grass program)
+		m_scatterModels.clear();
+		m_figures.clear();       // (the figures a game left, then their models)
+		m_figureModels.clear();
+		m_stageCamera.reset();
 
 		// Clear sprite registrations
 		m_sprites.clear();
@@ -669,9 +761,25 @@ namespace Pakal
 	{
 		const auto frameStart = std::chrono::steady_clock::now();
 		// a quality asked for (set_quality_level: a game's options), on this thread
+		// a game's quality profile (set_quality_profile), before a level asked with it
+		std::unique_ptr<QualityProfile> profile;
+		{
+			std::lock_guard<std::mutex> lock(m_profileMutex);
+			profile = std::move(m_pendingProfile);
+		}
+		if (profile)
+		{
+			m_profileStart = profile->start;
+			for (int i = 0; i < kQualityLevels; ++i) m_presets[size_t(i)] = profile->presets[size_t(i)];
+			if (!profile->governorSteps.empty()) set_governor_steps(profile->governorSteps);
+			if (profile->thermalGiven) set_governor_thermal(profile->thermalStepDown, profile->thermalLoadedStepDown, profile->thermalLoad);
+			if (profile->aoGiven) set_ao_tuning(profile->aoDivisor, profile->aoTaps, profile->aoBoost);
+			set_quality(m_quality);
+			LOG_INFO("[BgfxGraphicsSystem] Quality profile: starts at %s", m_profileStart >= 0 ? quality_name(Quality(m_profileStart)) : "the device's level");
+		}
 		if (const int asked = m_qualityRequest.exchange(-2); asked != -2)
 		{
-			set_quality(asked < 0 ? default_quality() : static_cast<Quality>(asked));
+			set_quality(asked < 0 ? device_quality() : static_cast<Quality>(asked));
 		}
         if (m_previousFrame.time_since_epoch().count())
             m_frameTiming.add(std::chrono::duration<double, std::milli>(frameStart - m_previousFrame).count());
@@ -690,8 +798,22 @@ namespace Pakal
 		// target, when the picture is scaled up)
 		apply_render_scale();
 		bgfx::setViewRect(m_main_view_id, 0, 0, uint16_t(m_width), uint16_t(m_height));
+		const bool postWanted = (m_post.enabled || m_fade[3] > 0.001f || m_sketch > 0.0f) && m_active_camera;
+		m_post_active = postWanted && prepare_post_target();
 		m_upscale_active = prepare_upscale();
-		m_post_active = (m_post.enabled || m_fade[3] > 0.001f || m_sketch > 0.0f) && m_active_camera && prepare_post_target();
+		if (is_upscaling() && !m_upscale_active)
+		{
+			// The picture cannot be scaled up on this GPU (a target it does not support, or the upscaler's shaders missing):
+			// drawn at the screen's size from now on, never in a corner of the screen with the rest left uncleared
+			LOG_WARNING("[BgfxGraphicsSystem] The %ux%u picture cannot be scaled up to %ux%u here: drawn at the screen's size",
+				m_width, m_height, get_output_width(), get_output_height());
+			m_upscale_unavailable = true;
+			m_governor.baseScale = 1.0f;
+			m_pending_render_scale = 1.0f;
+			apply_render_scale();
+			bgfx::setViewRect(m_main_view_id, 0, 0, uint16_t(m_width), uint16_t(m_height));
+			m_post_active = postWanted && prepare_post_target();
+		}
 		bgfx::FrameBufferHandle target = get_screen_target();
 		if (m_post_active) target = m_post_target;
 		bgfx::setViewFrameBuffer(m_main_view_id, target);
@@ -742,7 +864,10 @@ namespace Pakal
 
 		// The sun's view first (view 3 runs before the rest), so the lit meshes can read its depth
 		// The interface goes after the upscale (drawn at the screen's size, not scaled up with the picture)
-		const bgfx::ViewId order[] = { m_shadow_view_id, m_clear_view_id, m_main_view_id, m_transparent_view_id, m_bloom_view_id,
+		// The environment's cube (reflections) before everything: the lit meshes read it
+		const bgfx::ViewId order[] = { m_environment_view_id, bgfx::ViewId(m_environment_view_id + 1), bgfx::ViewId(m_environment_view_id + 2),
+			bgfx::ViewId(m_environment_view_id + 3), bgfx::ViewId(m_environment_view_id + 4), bgfx::ViewId(m_environment_view_id + 5),
+			m_shadow_view_id, m_clear_view_id, m_main_view_id, m_transparent_view_id, m_bloom_view_id,
 			bgfx::ViewId(m_bloom_view_id + 1), bgfx::ViewId(m_bloom_view_id + 2), bgfx::ViewId(m_bloom_view_id + 3),
 			bgfx::ViewId(m_bloom_view_id + 4), m_ao_view_id, bgfx::ViewId(m_ao_view_id + 1), bgfx::ViewId(m_ao_view_id + 2),
 			m_post_view_id, m_overlay_view_id, m_easu_view_id, m_rcas_view_id, m_ui_view_id,
@@ -754,6 +879,7 @@ namespace Pakal
 		MeshComponent3D_Bgfx::set_lightmap_state(m_lightmap_enabled ? m_lightmap_texture : bgfx::TextureHandle(BGFX_INVALID_HANDLE), m_lightmap_shadow,
 			m_lightmap_relative);
 		MeshComponent3D_Bgfx::set_depth_program(m_shadow_program);
+		MeshComponent3D_Bgfx::set_shadow_cutout_program(m_shadow_cutout_program);
 
 		// Sky first (depth test LEQUAL, drawn at the far plane), then the lit 3D meshes
 		render_sky();
@@ -827,7 +953,8 @@ namespace Pakal
 		{
 			m_bloom_active = m_post.enabled && m_post.bloomStrength > 0.0f && prepare_bloom();
 			if (m_bloom_active) render_bloom();
-			m_ao_active = m_post.enabled && m_post.aoStrength > 0.0f && prepare_ao();
+			// the occlusion's pass also draws the contact shadows: it runs for either
+			m_ao_active = m_post.enabled && (m_post.aoStrength > 0.0f || contact_shadows_on()) && prepare_ao();
 			if (m_ao_active) render_ao();
 			render_post();
 		}
@@ -882,10 +1009,12 @@ namespace Pakal
 		if (!m_pictureJobs.empty()) draw_model_picture();
 
 		// Advance to next frame
+		const auto submitAt = std::chrono::steady_clock::now();
 		{
 			PAKAL_PROFILE_SCOPE("gfx.submit");   // bgfx hands the frame to the driver (and waits for the one before)
 			m_frameNumber = bgfx::frame();
 		}
+		const double submitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - submitAt).count();
 		if (!m_pictureJobs.empty()) finish_model_pictures();
 		const double frameMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - frameStart).count();
 		// (a frame that holds the screen for long is told in the log, with where its time went: every other thread that calls bgfx waits for it)
@@ -895,12 +1024,20 @@ namespace Pakal
 			LOG_INFO("[BgfxGraphicsSystem] a frame took %.0f ms (before the sprites %.0f, the sprites %.0f, the interface %.0f, the submit and the rest %.0f)", frameMs,
 				ms(frameStart, spritesAt), ms(spritesAt, spritesDoneAt), ms(uiAt, uiDoneAt), frameMs - ms(frameStart, spritesAt) - ms(spritesAt, spritesDoneAt) - ms(uiAt, uiDoneAt));
 		}
-		governor_frame(frameMs);
+		const bool stableAoThisFrame = m_ao_active && stable_ssao_enabled();
+		{
+			// the governor counts the work, not the wait for the screen (GovernorRules.h)
+			const bgfx::Stats* stats = bgfx::getStats();
+			const double gpuMs = stats->gpuTimerFreq && stats->gpuTimeEnd > stats->gpuTimeBegin
+				? 1000.0 * double(stats->gpuTimeEnd - stats->gpuTimeBegin) / double(stats->gpuTimerFreq) : 0.0;
+			if (gpuMs > 0.0) m_governor.gpuMeasured = true;
+			governor_frame(governor_work_ms(frameMs, submitMs, gpuMs));
+		}
         {
             std::lock_guard<std::mutex> lock(m_performanceMutex);
             const auto& g = m_governor;
             m_performanceStatus = {g.enabled, m_governorHeld.load(), g.warmup > 0,
-                g.enabled && (g.cap < g.maxFps || get_render_scale() < g.baseScale - 0.01f || g.fsrDropped),
+                g.enabled && (g.cap < g.maxFps || get_render_scale() < g.baseScale - 0.01f || g.fsrDropped || g.cutoutEffectsDropped),
                 g.enabled ? g.cap : m_settings.max_fps, m_width, m_height, get_render_scale(), g.thermal};
         }
 		log_frame_stats();
@@ -919,18 +1056,20 @@ namespace Pakal
 				m_gpuProfilerAsked = true;
 				set_gpu_profiler(true);
 			}
-			profile_frame(frameMs);
+			profile_frame(stableAoThisFrame);
 		}
 	}
 
-	void BgfxGraphicsSystem::profile_frame(double frameMs)
+	void BgfxGraphicsSystem::profile_frame(bool stableAoThisFrame)
 	{
-		(void)frameMs;
 		Profiler& profiler = Profiler::get();
 		const bgfx::Stats* stats = bgfx::getStats();
 		profiler.counter("gpu.textures_mb", stats->textureMemoryUsed / (1024.0 * 1024.0));
 		profiler.counter("gpu.targets_mb", stats->rtMemoryUsed / (1024.0 * 1024.0));
 		profiler.counter("gpu.draws", stats->numDraw);
+		// (bgfx has 4096 handles: the frame's instance buffer grows by chunks that each take one, so a level near the limit
+		// starves the instanced draws: gpu.grass_dropped)
+		profiler.counter("gpu.vertex_buffers", stats->numVertexBuffers);
 		uint64_t primitives = 0;
 		for (uint32_t topology = 0; topology < bgfx::Topology::Count; ++topology) primitives += stats->numPrims[topology];
 		profiler.counter("gpu.primitives", double(primitives));
@@ -939,9 +1078,13 @@ namespace Pakal
 		profiler.counter("render.scale", get_render_scale());
 		profiler.counter("render.quality", double(int(m_quality)));
 		// the upscale in use: the governor trades FSR for a plain stretch on its own (render.fsr_option: the game's setting)
-		profiler.counter("render.fsr", m_upscaler == Upscaler::Fsr ? 1.0 : 0.0);
+		profiler.counter("render.fsr", is_edge_upscaler(m_upscaler) ? 1.0 : 0.0);
+		profiler.counter("render.upscaler", double(int(m_upscaler)));   // 0 bilinear, 1 FSR, 2 GSR
 		profiler.counter("render.fsr_option", m_fsr ? 1.0 : 0.0);
 		profiler.counter("governor.on", m_governor.enabled ? 1.0 : 0.0);
+		const bool sceneMsaa = m_post_active ? m_post_msaa : m_upscale_active && m_frame_msaa;
+		profiler.counter("render.scene_msaa", sceneMsaa ? 4.0 : 1.0);
+		profiler.counter("render.stable_ssao", stableAoThisFrame ? 1.0 : 0.0);
 		profiler.counter("governor.cap_fps", m_governor.cap);
 		if (stats->cpuTimerFreq) profiler.counter("cpu.submit_ms", 1000.0 * double(stats->cpuTimeFrame) / double(stats->cpuTimerFreq));
 		if (stats->gpuTimerFreq && stats->gpuTimeEnd > stats->gpuTimeBegin)
@@ -984,11 +1127,12 @@ namespace Pakal
 		if (view == m_shadow_view_id) return "shadow";
 		if (view == m_ui_view_id) return "ui";
 		if (view == m_debug_ui_view_id) return "debug_ui";
-		if (view == m_easu_view_id) return "fsr_easu";
+		if (view == m_easu_view_id) return m_upscaler == Upscaler::Gsr ? "gsr" : m_upscaler == Upscaler::Fsr ? "fsr_easu" : "stretch";
 		if (view == m_rcas_view_id) return "fsr_rcas";
 		if (view >= m_bloom_view_id && view < m_bloom_view_id + 5) return "bloom";
 		if (view >= m_ao_view_id && view < m_ao_view_id + 3) return "ao";
 		if (view == m_picture_view_id || view == m_picture_view_id + 1) return "pictures";
+		if (view >= m_environment_view_id && view < m_environment_view_id + 6) return "environment";
 		return "other";
 	}
 
@@ -1138,6 +1282,7 @@ namespace Pakal
 		if (mesh)
 		{
 			m_meshes3d.push_back(mesh);   // drawn one by one until the next regrouping takes it
+			if (mesh->scattered()) ++m_meshesVersion;
 			m_loose.push_back(mesh);      // ... and walked every frame until the grid takes it
 		}
 	}
@@ -1152,7 +1297,7 @@ namespace Pakal
 				m_meshes3d.erase(it);
 				// a copy in an instance group: the groups would keep a pointer to it (characters and pickups come and go
 				// all the time: those are in none, and the groups stay)
-				if (mesh->grouped()) ++m_meshesVersion;
+				if (mesh->grouped() || mesh->scattered()) ++m_meshesVersion;   // (and the scattered ones' list)
 				// in the grid: it is made again before the next frame walks it; loose: out of the list
 				auto loose = std::find(m_loose.begin(), m_loose.end(), mesh);
 				if (loose != m_loose.end()) m_loose.erase(loose);
@@ -1546,6 +1691,8 @@ namespace Pakal
 		m_u_light_color = bgfx::createUniform("u_lightColor", bgfx::UniformType::Vec4);
 		m_u_ambient = bgfx::createUniform("u_ambient", bgfx::UniformType::Vec4);
 		m_u_ambient_ground = bgfx::createUniform("u_ambientGround", bgfx::UniformType::Vec4);
+		m_u_local_lights = bgfx::createUniform("u_localLights", bgfx::UniformType::Vec4, kMostLocalLights * kLocalLightVec4s);
+		m_u_local_count = bgfx::createUniform("u_localLightCount", bgfx::UniformType::Vec4);
 		m_u_sky_top = bgfx::createUniform("u_skyTop", bgfx::UniformType::Vec4);
 		m_u_sky_horizon = bgfx::createUniform("u_skyHorizon", bgfx::UniformType::Vec4);
 		m_u_sky_sun = bgfx::createUniform("u_skySun", bgfx::UniformType::Vec4);
@@ -1554,9 +1701,19 @@ namespace Pakal
 		m_mesh_program = load_program("vs_mesh", "fs_mesh");
 		m_skin_program = load_program("vs_skin", "fs_mesh");
 		m_pbr_program = load_program("vs_pbr", "fs_pbr");
+		// the same two with hex-tiling built in, for the grounds a quality level hex-tiles (the plain ones carry none of it)
+		m_pbr_hex_program = load_program("vs_pbr", "fs_pbr_hex");
+		m_mesh_hex_program = load_program("vs_mesh", "fs_mesh_hex");
+		MeshComponent3D_Bgfx::set_hex_programs({ { m_pbr_program, m_pbr_hex_program }, { m_mesh_program, m_mesh_hex_program } });
+		// fs_mesh with the plasticine, for the models set_clay shapes (static and skinned: they are never instanced)
+		m_mesh_clay_program = load_program("vs_mesh", "fs_mesh_clay");
+		m_skin_clay_program = load_program("vs_skin", "fs_mesh_clay");
+		update_clay_programs();
 		m_skin_pbr_program = load_program("vs_skin_pbr", "fs_pbr");
 		m_pbr_inst_program = load_program("vs_pbr_inst", "fs_pbr");
 		m_mesh_inst_program = load_program("vs_mesh_inst", "fs_mesh");
+		// the grass made on the GPU (instanced: every renderer the engine runs on has it)
+		m_grass.create([this]() { return load_program("vs_grass", "fs_grass"); });
 		static const bool gpuParticlesWanted = !(std::getenv("PAKAL_GPU_PARTICLES") && std::string(std::getenv("PAKAL_GPU_PARTICLES")) == "0");
 		if (gpuParticlesWanted && (bgfx::getCaps()->supported & BGFX_CAPS_COMPUTE))
 		{
@@ -1598,9 +1755,27 @@ namespace Pakal
 		auto destroyUniform = [](bgfx::UniformHandle& h) { if (bgfx::isValid(h)) bgfx::destroy(h); h = BGFX_INVALID_HANDLE; };
 
 		m_gpuParticles.destroy();
+		m_environment.destroy();
+		m_environment_tried = false;
 		destroyProgram(m_mesh_program);
 		destroyProgram(m_skin_program);
 		destroyProgram(m_pbr_program);
+		MeshComponent3D_Bgfx::set_hex_programs({});
+		destroyProgram(m_pbr_hex_program);
+		destroyProgram(m_mesh_hex_program);
+		MeshComponent3D_Bgfx::set_clay_programs({});
+		destroyProgram(m_mesh_clay_program);
+		destroyProgram(m_skin_clay_program);
+		MeshComponent3D_Bgfx::set_lights_programs({});
+		MeshComponent3D_Bgfx::set_frame_lights(false);
+		for (auto& pair : m_lights_programs) destroyProgram(pair.second);
+		m_lights_programs.clear();
+		m_lights_stale = true;
+		for (auto& pair : m_env_programs) destroyProgram(pair.second);
+		m_env_programs.clear();
+		destroyProgram(m_pbr_hex_env_program);
+		destroyProgram(m_mesh_hex_env_program);
+		m_reflecting = false;
 		destroyProgram(m_skin_pbr_program);
 		destroyProgram(m_pbr_inst_program);
 		destroyProgram(m_mesh_inst_program);
@@ -1612,6 +1787,8 @@ namespace Pakal
 		m_particle_sheet = BGFX_INVALID_HANDLE;
 		destroyUniform(m_u_light_dir);
 		destroyUniform(m_u_light_color);
+		destroyUniform(m_u_local_lights);
+		destroyUniform(m_u_local_count);
 		destroyUniform(m_u_ambient);
 		destroyUniform(m_u_ambient_ground);
 		destroyUniform(m_u_sky_top);
@@ -1640,7 +1817,7 @@ namespace Pakal
 		m_post_layout.begin().add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float).end();
 		m_u_bloom = bgfx::createUniform("u_bloom", bgfx::UniformType::Vec4);
 		m_s_bloom_input = bgfx::createUniform("s_bloomInput", bgfx::UniformType::Sampler);
-		for (int i = 0; i < 3; ++i)
+		for (int i = 0; i < 5; ++i)   // (3 and 4: the contact shadows')
 		{
 			const std::string name = "u_ao" + std::to_string(i);
 			m_u_ao[i] = bgfx::createUniform(name.c_str(), bgfx::UniformType::Vec4);
@@ -1652,6 +1829,7 @@ namespace Pakal
 		m_bloom_down_program = load_program("vs_post", "fs_bloom_down");
 		m_bloom_blur_program = load_program("vs_post", "fs_bloom_blur");
 		m_ao_program = load_program("vs_post", "fs_ao");
+		m_ao_contact_program = load_program("vs_post", "fs_ao_contact");   // the same with the contact shadows
 		m_ao_blur_program = load_program("vs_post", "fs_ao_blur");
 	}
 
@@ -1684,12 +1862,12 @@ namespace Pakal
 			*uniform = BGFX_INVALID_HANDLE;
 		}
 		destroy_ao();
-		for (bgfx::ProgramHandle* program : { &m_ao_program, &m_ao_blur_program })
+		for (bgfx::ProgramHandle* program : { &m_ao_program, &m_ao_contact_program, &m_ao_blur_program })
 		{
 			if (bgfx::isValid(*program)) bgfx::destroy(*program);
 			*program = BGFX_INVALID_HANDLE;
 		}
-		for (bgfx::UniformHandle* uniform : { &m_u_ao[0], &m_u_ao[1], &m_u_ao[2], &m_s_ao_input, &m_s_ao_depth, &m_s_post_ao })
+		for (bgfx::UniformHandle* uniform : { &m_u_ao[0], &m_u_ao[1], &m_u_ao[2], &m_u_ao[3], &m_u_ao[4], &m_s_ao_input, &m_s_ao_depth, &m_s_post_ao })
 		{
 			if (bgfx::isValid(*uniform)) bgfx::destroy(*uniform);
 			*uniform = BGFX_INVALID_HANDLE;
@@ -1811,6 +1989,25 @@ namespace Pakal
 		float taps = std::clamp(std::round(8.0f * m_post.quality), 4.0f, 8.0f);
 		if (m_ao_taps > 0) taps = float(m_ao_taps);
 		if (const char* text = std::getenv("PAKAL_AO_TAPS")) taps = std::clamp(float(std::atoi(text)), 2.0f, 8.0f);   // to measure
+		// the contact shadows (fs_ao_contact): the sun's direction in the view; with the occlusion off, its loop is skipped
+		const bool contact = contact_shadows_on();
+		if (contact)
+		{
+			if (m_post.aoStrength <= 0.0f) taps = 0.0f;
+			const float* view = nullptr;
+			const float* proj = nullptr;
+			bx::Vec3 l(-m_light_dir[0], -m_light_dir[1], -m_light_dir[2]);
+			// into the view: the dot of the direction with the view matrix's rows as the camera keeps them (bx::mulXyz0 takes
+			// its columns, and turned the sun away from the ground: every floor pixel then faced away and drew no shadow)
+			if (m_active_camera && m_active_camera->get_view_projection(view, proj) && view)
+				l = bx::Vec3(l.x * view[0] + l.y * view[1] + l.z * view[2], l.x * view[4] + l.y * view[5] + l.z * view[6],
+					l.x * view[8] + l.y * view[9] + l.z * view[10]);
+			l = bx::normalize(l);
+			const float ao3[4] = { l.x, l.y, l.z, m_contact_shadows };
+			const float ao4[4] = { std::clamp(m_post.contactReach, 0.05f, 4.0f), std::clamp(m_post.contactThickness, 0.05f, 10.0f), 0.0f, 0.0f };
+			set_uniform(m_u_ao[3], "u_ao3", ao3);
+			set_uniform(m_u_ao[4], "u_ao4", ao4);
+		}
 		auto pass = [&](bgfx::ViewId view, int target, bgfx::ProgramHandle program, bgfx::TextureHandle input, float stepX, float stepY)
 		{
 			bgfx::setViewName(view, "Occlusion");
@@ -1822,7 +2019,9 @@ namespace Pakal
 			bgfx::allocTransientVertexBuffer(&triangle, 3, m_post_layout);
 			const float corners[9] = { -1.0f, -1.0f, 0.0f, 3.0f, -1.0f, 0.0f, -1.0f, 3.0f, 0.0f };
 			std::copy(corners, corners + 9, reinterpret_cast<float*>(triangle.data));
-			const float ao2[4] = { m_post.aoStrength * m_ao_boost, taps, stepX, stepY };
+			const bool blur = bgfx::isValid(input);
+			const float stable = stable_ssao_enabled() ? 1.0f : 0.0f;
+			const float ao2[4] = { blur ? stable : m_post.aoStrength * m_ao_boost, taps, blur ? stepX : stable, stepY };
 			set_uniform(m_u_ao[0], "u_ao0", ao0);
 			set_uniform(m_u_ao[1], "u_ao1", ao1);
 			set_uniform(m_u_ao[2], "u_ao2", ao2);
@@ -1839,10 +2038,32 @@ namespace Pakal
 			bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
 			bgfx::submit(view, program);
 		};
-		pass(m_ao_view_id, 0, m_ao_program, BGFX_INVALID_HANDLE, 0.0f, 0.0f);
+		pass(m_ao_view_id, 0, contact ? m_ao_contact_program : m_ao_program, BGFX_INVALID_HANDLE, 0.0f, 0.0f);
 		if (ao_debug_view() == 2) return;   // the raw occlusion, as the first pass left it (3, 4: the depth's contours, see fs_post)
 		pass(bgfx::ViewId(m_ao_view_id + 1), 1, m_ao_blur_program, m_ao_color[0], 1.0f / float(m_ao_width), 0.0f);
 		pass(bgfx::ViewId(m_ao_view_id + 2), 0, m_ao_blur_program, m_ao_color[1], 0.0f, 1.0f / float(m_ao_height));
+	}
+
+	bool BgfxGraphicsSystem::cutout_effects_allowed() const
+	{
+		return !m_governor.enabled || !m_governor.cutoutEffectsDropped;
+	}
+
+	bool BgfxGraphicsSystem::stable_ssao_enabled() const
+	{
+		return cutout_effects_allowed() && m_presets[size_t(m_quality)].stableSsao;
+	}
+
+	bool BgfxGraphicsSystem::cutout_msaa_supported(bgfx::TextureFormat::Enum depth, bool sampleDepth) const
+	{
+		const auto* caps = bgfx::getCaps();
+		constexpr auto target = BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER | BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER_MSAA_X4;
+		const auto depthFlags = target | (sampleDepth ? BGFX_CAPS_FORMAT_TEXTURE_2D : 0);
+		return cutout_effects_allowed() && m_presets[size_t(m_quality)].cutoutMsaa
+			&& caps->limits.maxFBAttachments >= 2
+			&& (caps->formats[bgfx::TextureFormat::RGBA8] & (target | BGFX_CAPS_FORMAT_TEXTURE_2D))
+				== (target | BGFX_CAPS_FORMAT_TEXTURE_2D)
+			&& (caps->formats[depth] & depthFlags) == depthFlags;
 	}
 
 	bool BgfxGraphicsSystem::prepare_post_target()
@@ -1851,24 +2072,14 @@ namespace Pakal
 		{
 			return false;
 		}
-		if (bgfx::isValid(m_post_target) && m_post_width == m_width && m_post_height == m_height)
-		{
-			return true;
-		}
-		if (bgfx::isValid(m_post_target))
-		{
-			bgfx::destroy(m_post_target);
-			m_post_target = BGFX_INVALID_HANDLE;
-		}
-
 		// A depth format the pass can read (the sampler is a point sampler: depth is not filtered)
-		const uint64_t sampling = BGFX_TEXTURE_RT | BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT | BGFX_SAMPLER_MIP_POINT
-			| BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+		const uint64_t sampling = SceneTarget::kPostDepthFlags;
 		const bgfx::TextureFormat::Enum depthFormats[] = { bgfx::TextureFormat::D32F, bgfx::TextureFormat::D24S8, bgfx::TextureFormat::D24 };
 		bgfx::TextureFormat::Enum depthFormat = bgfx::TextureFormat::Count;
 		for (auto format : depthFormats)
 		{
-			if (bgfx::getCaps()->formats[format] & (BGFX_CAPS_FORMAT_TEXTURE_2D | BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER))
+			constexpr auto readable = BGFX_CAPS_FORMAT_TEXTURE_2D | BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER;
+			if ((bgfx::getCaps()->formats[format] & readable) == readable)
 			{
 				depthFormat = format;
 				break;
@@ -1881,48 +2092,122 @@ namespace Pakal
 			m_post.enabled = false;
 			return false;
 		}
-		m_post_color = bgfx::createTexture2D(uint16_t(m_width), uint16_t(m_height), false, 1, bgfx::TextureFormat::BGRA8,
-			BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
-		m_post_depth = bgfx::createTexture2D(uint16_t(m_width), uint16_t(m_height), false, 1, depthFormat, sampling);
-		const bgfx::TextureHandle attachments[] = { m_post_color, m_post_depth };
-		m_post_target = bgfx::createFrameBuffer(2, attachments, true);
+		// Prefer a readable depth format that also supports four samples.
+		auto msaaDepth = depthFormat;
+		for (auto format : depthFormats)
+		{
+			if (cutout_msaa_supported(format, true))
+			{
+				msaaDepth = format;
+				break;
+			}
+		}
+		const bool requested = cutout_msaa_supported(msaaDepth, true);
+		if (bgfx::isValid(m_post_target) && m_post_width == m_width && m_post_height == m_height
+			&& m_post_msaa_requested == requested)
+		{
+			return true;
+		}
+		if (bgfx::isValid(m_post_target)) bgfx::destroy(m_post_target);
+		auto create = [&](bool msaa)
+		{
+			const auto format = msaa ? msaaDepth : depthFormat;
+			const auto color = msaa ? bgfx::TextureFormat::RGBA8 : bgfx::TextureFormat::BGRA8;
+			const uint64_t flags = msaa ? BGFX_TEXTURE_RT_MSAA_X4 : BGFX_TEXTURE_RT;
+			m_post_target = create_scene_target(color, format, flags, sampling, m_post_color, m_post_depth);
+			return bgfx::isValid(m_post_target);
+		};
+		m_post_msaa_requested = requested;
+		m_post_msaa = requested && create(true);
+		if (!m_post_msaa && !create(false)) return false;
 		m_post_width = m_width;
 		m_post_height = m_height;
-		LOG_INFO("[BgfxGraphicsSystem] Post-process target %ux%u created, depth %s", m_width, m_height, depthFormat == bgfx::TextureFormat::D32F ? "D32F" : depthFormat == bgfx::TextureFormat::D24S8 ? "D24S8" : "D24");
-		return bgfx::isValid(m_post_target);
+		LOG_INFO("[BgfxGraphicsSystem] Post-process target %ux%u created, %ux MSAA", m_width, m_height, m_post_msaa ? 4u : 1u);
+		return true;
+	}
+
+	// (the formats a scene target is made of, for the log)
+	static const char* target_format_name(bgfx::TextureFormat::Enum format)
+	{
+		switch (format)
+		{
+		case bgfx::TextureFormat::RGBA8: return "RGBA8";
+		case bgfx::TextureFormat::BGRA8: return "BGRA8";
+		case bgfx::TextureFormat::D32F: return "D32F";
+		case bgfx::TextureFormat::D24S8: return "D24S8";
+		case bgfx::TextureFormat::D24: return "D24";
+		default: return "another";
+		}
+	}
+
+	bgfx::FrameBufferHandle BgfxGraphicsSystem::create_scene_target(bgfx::TextureFormat::Enum colorFormat,
+		bgfx::TextureFormat::Enum depthFormat, uint64_t flags, uint64_t depthFlags, bgfx::TextureHandle& color, bgfx::TextureHandle& depth)
+	{
+		const SceneTarget::Result made = SceneTarget::create(uint16_t(m_width), uint16_t(m_height), colorFormat, depthFormat, flags, depthFlags);
+		if (made.failure != SceneTarget::Failure::None)
+		{
+			LOG_INFO("[BgfxGraphicsSystem] A %ux%u scene target (%s color, %s depth, %ux MSAA) could not be made: %s", m_width, m_height,
+				target_format_name(colorFormat), target_format_name(depthFormat), (flags & BGFX_TEXTURE_RT_MSAA_MASK) == BGFX_TEXTURE_RT_MSAA_X4 ? 4u : 1u,
+				SceneTarget::failure_name(made.failure));
+		}
+		color = made.color;
+		depth = made.depth;
+		return made.target;
 	}
 
 	bool BgfxGraphicsSystem::prepare_upscale()
 	{
-		if (!is_upscaling() || !bgfx::isValid(m_easu_program) || !bgfx::isValid(m_rcas_program))
+		if (!is_upscaling() || !upscaler_ready(m_upscaler))
 		{
 			return false;
 		}
 		const uint32_t outW = get_output_width(), outH = get_output_height();
+		const bool requested = m_active_camera && !m_post_active && cutout_msaa_supported(bgfx::TextureFormat::D24S8, false);
+		// EASU's result at the screen's size, read by RCAS: only FSR with sharpening has that second pass (GSR and the
+		// plain stretch write the screen at once). Made when the upscaler needs it, let go when it does not
+		const bool easuWanted = m_upscaler == Upscaler::Fsr && m_sharpness >= 0.0f;
 		if (bgfx::isValid(m_frame_target) && m_upscale_width == m_width && m_upscale_height == m_height
-			&& m_upscale_out_width == outW && m_upscale_out_height == outH)
+			&& m_upscale_out_width == outW && m_upscale_out_height == outH && m_frame_msaa_requested == requested)
 		{
-			return true;
+			if (easuWanted == bgfx::isValid(m_easu_target)) return true;
+			if (bgfx::isValid(m_easu_target)) bgfx::destroy(m_easu_target);
+			m_easu_target = BGFX_INVALID_HANDLE;
+			m_easu_color = BGFX_INVALID_HANDLE;
+			if (easuWanted) create_easu_target(outW, outH);
+			return !easuWanted || bgfx::isValid(m_easu_target);
 		}
 		if (bgfx::isValid(m_frame_target)) bgfx::destroy(m_frame_target);
 		if (bgfx::isValid(m_easu_target)) bgfx::destroy(m_easu_target);
-		const uint64_t sampled = BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
-		// The frame: color, and a depth buffer for the 3D views when there is no post-process
-		m_frame_color = bgfx::createTexture2D(uint16_t(m_width), uint16_t(m_height), false, 1, bgfx::TextureFormat::BGRA8, sampled);
-		const bgfx::TextureHandle depth = bgfx::createTexture2D(uint16_t(m_width), uint16_t(m_height), false, 1,
-			bgfx::TextureFormat::D24S8, BGFX_TEXTURE_RT_WRITE_ONLY);
-		const bgfx::TextureHandle frame[] = { m_frame_color, depth };
-		m_frame_target = bgfx::createFrameBuffer(2, frame, true);
-		// EASU's result, read by RCAS a pixel at a time
-		m_easu_color = bgfx::createTexture2D(uint16_t(outW), uint16_t(outH), false, 1, bgfx::TextureFormat::BGRA8,
-			sampled | BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT);
-		m_easu_target = bgfx::createFrameBuffer(1, &m_easu_color, true);
+		m_easu_target = BGFX_INVALID_HANDLE;
+		m_easu_color = BGFX_INVALID_HANDLE;
+		// With post effects, the upscaler only consumes the single-sample composite.
+		auto create = [&](bool msaa)
+		{
+			bgfx::TextureHandle depth = BGFX_INVALID_HANDLE;
+			m_frame_target = create_scene_target(msaa ? bgfx::TextureFormat::RGBA8 : bgfx::TextureFormat::BGRA8,
+				bgfx::TextureFormat::D24S8, msaa ? BGFX_TEXTURE_RT_MSAA_X4 : BGFX_TEXTURE_RT,
+				SceneTarget::kUpscaleDepthFlags, m_frame_color, depth);
+			return bgfx::isValid(m_frame_target);
+		};
+		m_frame_msaa_requested = requested;
+		m_frame_msaa = requested && create(true);
+		if (!m_frame_msaa) create(false);
+		if (easuWanted) create_easu_target(outW, outH);
 		m_upscale_width = m_width;
 		m_upscale_height = m_height;
 		m_upscale_out_width = outW;
 		m_upscale_out_height = outH;
-		LOG_INFO("[BgfxGraphicsSystem] Upscale targets: %ux%u -> %ux%u", m_width, m_height, outW, outH);
-		return bgfx::isValid(m_frame_target) && bgfx::isValid(m_easu_target);
+		LOG_INFO("[BgfxGraphicsSystem] Upscale targets: %ux%u -> %ux%u, %ux MSAA, %s", m_width, m_height, outW, outH,
+			m_frame_msaa ? 4u : 1u, upscaler_name(m_upscaler));
+		return bgfx::isValid(m_frame_target) && (!easuWanted || bgfx::isValid(m_easu_target));
+	}
+
+	// EASU's result, read by RCAS a pixel at a time
+	void BgfxGraphicsSystem::create_easu_target(uint32_t outW, uint32_t outH)
+	{
+		m_easu_color = bgfx::createTexture2D(uint16_t(outW), uint16_t(outH), false, 1, bgfx::TextureFormat::BGRA8,
+			BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT);
+		m_easu_target = bgfx::createFrameBuffer(1, &m_easu_color, true);
 	}
 
 	void BgfxGraphicsSystem::destroy_upscale_resources()
@@ -1934,7 +2219,15 @@ namespace Pakal
 		m_upscale_width = m_upscale_height = m_upscale_out_width = m_upscale_out_height = 0;
 		if (bgfx::isValid(m_easu_program)) bgfx::destroy(m_easu_program);
 		if (bgfx::isValid(m_rcas_program)) bgfx::destroy(m_rcas_program);
-		m_easu_program = m_rcas_program = BGFX_INVALID_HANDLE;
+		if (bgfx::isValid(m_gsr_program)) bgfx::destroy(m_gsr_program);
+		m_easu_program = m_rcas_program = m_gsr_program = BGFX_INVALID_HANDLE;
+		for (auto& uniform : m_u_gsr)
+		{
+			if (bgfx::isValid(uniform)) bgfx::destroy(uniform);
+			uniform = BGFX_INVALID_HANDLE;
+		}
+		if (bgfx::isValid(m_s_gsr_input)) bgfx::destroy(m_s_gsr_input);
+		m_s_gsr_input = BGFX_INVALID_HANDLE;
 		for (auto& uniform : m_u_fsr)
 		{
 			if (bgfx::isValid(uniform)) bgfx::destroy(uniform);
@@ -1945,9 +2238,34 @@ namespace Pakal
 	}
 
 	// The finished frame (picture and interface) onto the back buffer at the screen's size: FSR 1 rebuilds the edges (EASU)
-	// and sharpens (RCAS); the bilinear mode stretches it and leaves it as it is
+	// and sharpens (RCAS); GSR 1 does both in one pass; the bilinear mode stretches it and leaves it as it is
 	void BgfxGraphicsSystem::render_upscale()
 	{
+		if (m_upscaler == Upscaler::Gsr)
+		{
+			const float outW = float(get_output_width()), outH = float(get_output_height());
+			const float inW = float(m_width), inH = float(m_height);
+			// sharpness: 0 stops (the most) is GSR's 2, each stop halves what it adds over 1; off is 1 (no sharpening)
+			const float sharpen = m_sharpness < 0.0f ? 1.0f : 1.0f + std::exp2(-m_sharpness);
+			const float gsr0[4] = { 1.0f / inW, 1.0f / inH, inW, inH };
+			const float gsr1[4] = { 1.0f / outW, 1.0f / outH, 8.0f / 255.0f, sharpen };
+			bgfx::setViewName(m_easu_view_id, "GSR");
+			bgfx::setViewFrameBuffer(m_easu_view_id, BGFX_INVALID_HANDLE);
+			bgfx::setViewClear(m_easu_view_id, BGFX_CLEAR_NONE);
+			bgfx::setViewRect(m_easu_view_id, 0, 0, uint16_t(outW), uint16_t(outH));
+			if (bgfx::getAvailTransientVertexBuffer(3, m_post_layout) < 3) return;
+			bgfx::TransientVertexBuffer triangle;
+			bgfx::allocTransientVertexBuffer(&triangle, 3, m_post_layout);
+			const float corners[9] = { -1.0f, -1.0f, 0.0f, 3.0f, -1.0f, 0.0f, -1.0f, 3.0f, 0.0f };
+			std::copy(corners, corners + 9, reinterpret_cast<float*>(triangle.data));
+			set_uniform(m_u_gsr[0], "u_gsr0", gsr0);
+			set_uniform(m_u_gsr[1], "u_gsr1", gsr1);
+			bgfx::setVertexBuffer(0, &triangle);
+			bgfx::setTexture(0, m_s_gsr_input, m_frame_color);
+			bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
+			bgfx::submit(m_easu_view_id, m_gsr_program);
+			return;
+		}
 		const float inW = float(m_width), inH = float(m_height);
 		const float outW = float(get_output_width()), outH = float(get_output_height());
 		const bool fsr = m_upscaler == Upscaler::Fsr;
@@ -1978,13 +2296,92 @@ namespace Pakal
 			bgfx::submit(view, program);
 		};
 		// without sharpening (a plain stretch, or sharpness off) the first pass writes the screen: one full-screen pass less
-		if (!fsr || m_sharpness < 0.0f)
+		// (and when EASU's target is not there: the upscaler changed on another thread after this frame's targets were made)
+		if (!fsr || m_sharpness < 0.0f || !bgfx::isValid(m_easu_target))
 		{
 			pass(m_easu_view_id, BGFX_INVALID_HANDLE, m_easu_program, m_frame_color);
 			return;
 		}
 		pass(m_easu_view_id, m_easu_target, m_easu_program, m_frame_color);
 		pass(m_rcas_view_id, BGFX_INVALID_HANDLE, m_rcas_program, m_easu_color);
+	}
+
+	void BgfxGraphicsSystem::set_local_lights(std::vector<LocalLight> lights)
+	{
+		std::lock_guard<std::mutex> lock(m_local_mutex);
+		m_local_lights = std::move(lights);
+	}
+
+	void BgfxGraphicsSystem::set_local_light_limits(int most, float reach, float fade)
+	{
+		std::lock_guard<std::mutex> lock(m_local_mutex);
+		m_local_most = std::clamp(most, 0, kMostLocalLights);
+		m_local_reach = std::max(0.0f, reach);
+		m_local_fade = std::clamp(fade, 0.0f, 1.0f);
+	}
+
+	void BgfxGraphicsSystem::pack_frame_lights()
+	{
+		float focus[3];
+		MeshComponent3D_Bgfx::scatter_origin(focus);
+		int count = 0;
+		{
+			std::lock_guard<std::mutex> lock(m_local_mutex);
+			count = pack_local_lights(m_local_lights, focus, m_local_most, m_local_reach, m_local_fade, m_local_packed);
+		}
+		m_local_count[0] = static_cast<float>(count);
+		// a frame with a light draws with the _lights programs (made now the first time); one without, with the plain ones
+		if (count > 0 && m_lights_stale) load_lights_programs();
+		MeshComponent3D_Bgfx::set_frame_lights(count > 0);
+		m_grass.set_frame_lights(count > 0);
+	}
+
+	void BgfxGraphicsSystem::load_lights_programs()
+	{
+		m_lights_stale = false;
+		struct Source { bgfx::ProgramHandle program; const char* vs; const char* fs; };
+		std::vector<Source> sources = {
+			{ m_mesh_program, "vs_mesh", "fs_mesh_lights" }, { m_skin_program, "vs_skin", "fs_mesh_lights" },
+			{ m_mesh_inst_program, "vs_mesh_inst", "fs_mesh_lights" }, { m_pbr_program, "vs_pbr", "fs_pbr_lights" },
+			{ m_skin_pbr_program, "vs_skin_pbr", "fs_pbr_lights" }, { m_pbr_inst_program, "vs_pbr_inst", "fs_pbr_lights" },
+			{ m_pbr_hex_program, "vs_pbr", "fs_pbr_hex_lights" }, { m_mesh_hex_program, "vs_mesh", "fs_mesh_hex_lights" },
+			{ m_mesh_clay_program, "vs_mesh", "fs_mesh_clay_lights" }, { m_skin_clay_program, "vs_skin", "fs_mesh_clay_lights" },
+			{ m_pbr_hex_env_program, "vs_pbr", "fs_pbr_hex_env_lights" }, { m_mesh_hex_env_program, "vs_mesh", "fs_mesh_hex_env_lights" } };
+		// the reflections' programs (load_env_programs), found by the plain program they stand for
+		const Source reflecting[] = { { m_pbr_program, "vs_pbr", "fs_pbr_env_lights" },
+			{ m_skin_pbr_program, "vs_skin_pbr", "fs_pbr_env_lights" }, { m_pbr_inst_program, "vs_pbr_inst", "fs_pbr_env_lights" },
+			{ m_mesh_program, "vs_mesh", "fs_mesh_env_lights" }, { m_skin_program, "vs_skin", "fs_mesh_env_lights" },
+			{ m_mesh_inst_program, "vs_mesh_inst", "fs_mesh_env_lights" } };
+		for (const Source& plain : reflecting)
+		{
+			for (const auto& [from, env] : m_env_programs)
+			{
+				if (from.idx == plain.program.idx) sources.push_back({ env, plain.vs, plain.fs });
+			}
+		}
+		for (const Source& source : sources)
+		{
+			if (!bgfx::isValid(source.program)) continue;
+			const bool made = std::any_of(m_lights_programs.begin(), m_lights_programs.end(),
+				[&source](const auto& pair) { return pair.first.idx == source.program.idx; });
+			if (!made) m_lights_programs.push_back({ source.program, load_program(source.vs, source.fs) });
+		}
+		MeshComponent3D_Bgfx::set_lights_programs(m_lights_programs);
+		if (m_grass.available() && !m_grass.has_lights_program()) m_grass.set_lights_program(load_program("vs_grass", "fs_grass_lights"));
+	}
+
+	void BgfxGraphicsSystem::set_light_uniforms()
+	{
+		set_uniform(m_u_light_dir, "u_lightDir", m_light_dir);
+		set_uniform(m_u_light_color, "u_lightColor", m_light_color);
+		set_uniform(m_u_ambient, "u_ambient", m_ambient);
+		set_uniform(m_u_ambient_ground, "u_ambientGround", m_ambient_ground);
+		// only a frame with a light draws with programs that read them (pack_frame_lights)
+		if (bgfx::isValid(m_u_local_lights) && m_local_count[0] > 0.0f)
+		{
+			bgfx::setUniform(m_u_local_lights, m_local_packed, kMostLocalLights * kLocalLightVec4s);
+			set_uniform(m_u_local_count, "u_localLightCount", m_local_count);
+		}
 	}
 
 	void BgfxGraphicsSystem::set_uniform(bgfx::UniformHandle handle, const char* name, const float* value)
@@ -2032,7 +2429,7 @@ namespace Pakal
 		const float p6[4] = { s.quality, m_sketch, m_antialias ? 1.0f : 0.0f, m_bloom_active ? s.bloomStrength : 0.0f };
 		set_uniform(m_u_post[6], "u_post6", p6);
 		// the view's translation: where the world's origin is in the view (the sketch's strokes are fixed to the scene)
-		float p7[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+		float p7[4] = { 0.0f, 0.0f, 0.0f, stable_ssao_enabled() ? 1.0f : 0.0f };
 		const float* view = nullptr;
 		const float* proj = nullptr;
 		if (m_active_camera && m_active_camera->get_view_projection(view, proj) && view)
@@ -2122,6 +2519,7 @@ namespace Pakal
 		m_shadow_program = load_program("vs_shadow", "fs_shadow");
 		m_shadow_skin_program = load_program("vs_shadow_skin", "fs_shadow");
 		m_shadow_inst_program = load_program("vs_shadow_inst", "fs_shadow");
+		m_shadow_cutout_program = load_program("vs_shadow_cutout", "fs_shadow_cutout");
 	}
 
 	void BgfxGraphicsSystem::destroy_shadow_resources()
@@ -2132,6 +2530,8 @@ namespace Pakal
 		if (bgfx::isValid(m_shadow_program)) bgfx::destroy(m_shadow_program);
 		if (bgfx::isValid(m_shadow_skin_program)) bgfx::destroy(m_shadow_skin_program);
 		if (bgfx::isValid(m_shadow_inst_program)) bgfx::destroy(m_shadow_inst_program);
+		if (bgfx::isValid(m_shadow_cutout_program)) bgfx::destroy(m_shadow_cutout_program);
+		m_shadow_cutout_program = BGFX_INVALID_HANDLE;
 		m_shadow_program = m_shadow_skin_program = m_shadow_inst_program = BGFX_INVALID_HANDLE;
 		m_shadow_size = 0;
 	}
@@ -2307,12 +2707,7 @@ namespace Pakal
 	{
 		if (const char* text = std::getenv("PAKAL_QUALITY"))
 		{
-			const std::string name = text;
-			if (name == "low") return Quality::Low;
-			if (name == "medium") return Quality::Medium;
-			if (name == "high") return Quality::High;
-			if (name == "ultra") return Quality::Ultra;
-			if (name == "extreme") return Quality::Extreme;
+			if (const int index = quality_index(text); index >= 0) return static_cast<Quality>(index);
 		}
 #if defined(__ANDROID__)
 		// The system's version stands for the phone's age: Android 8-9 low, 10-13 high, 14 and later ultra
@@ -2326,16 +2721,31 @@ namespace Pakal
 #endif
 	}
 
-	const char* BgfxGraphicsSystem::quality_name(Quality quality)
+	BgfxGraphicsSystem::Quality BgfxGraphicsSystem::device_quality() const
 	{
-		switch (quality)
-		{
-		case Quality::Low: return "low";
-		case Quality::Medium: return "medium";
-		case Quality::High: return "high";
-		case Quality::Extreme: return "extreme";
-		default: return "ultra";
-		}
+		return starting_quality(std::getenv("PAKAL_QUALITY"), m_profileStart, default_quality());
+	}
+
+	void BgfxGraphicsSystem::set_quality_profile(const QualityProfile& profile)
+	{
+		std::lock_guard<std::mutex> lock(m_profileMutex);
+		m_pendingProfile = std::make_unique<QualityProfile>(profile);
+	}
+
+	void BgfxGraphicsSystem::set_quality(Quality quality)
+	{
+		const float before = m_presets[size_t(m_quality)].renderScale;
+		m_quality = quality;
+		apply_quality();
+		// a level that says how much of the screen it draws (or the one before it did): the picture starts there again
+		if ((before > 0.0f || m_presets[size_t(m_quality)].renderScale > 0.0f) && can_upscale()) set_fsr(m_fsr);
+	}
+
+	float BgfxGraphicsSystem::start_scale(bool upscaling) const
+	{
+		const float level = m_presets[size_t(m_quality)].renderScale;
+		if (upscaling && level > 0.0f) return level;
+		return upscaling ? m_settings.fsr_scale : m_settings.plain_scale;
 	}
 
 	void BgfxGraphicsSystem::apply_quality()
@@ -2355,7 +2765,7 @@ namespace Pakal
 			m_shadows.mapSize = std::min(m_shadows.mapSize, preset.movingOnlyMap);
 		}
 		m_post.quality = std::min(m_post.quality, preset.postQuality);
-		m_shadow_taps = std::clamp(preset.shadowTaps, 2, 4);
+		m_shadow_taps = std::clamp(preset.shadowTaps, 1, 4);
 		m_shadow_spacing = std::max(0.25f, preset.shadowSpacing);
 		bool fullCasters = preset.fullCasters;
 		// to measure what each costs: PAKAL_SHADOW_FILTER=wide|narrow|<taps>x<spacing> (3x1: nine taps a texel apart),
@@ -2368,7 +2778,7 @@ namespace Pakal
 			if (filter == "wide") taps = 4;
 			else if (filter == "narrow") taps = 2;
 			else std::sscanf(text, "%dx%f", &taps, &spacing);
-			if (taps >= 2 && taps <= 4)
+			if (taps >= 1 && taps <= 4)
 			{
 				m_shadow_taps = taps;
 				m_shadow_spacing = std::max(0.25f, spacing);
@@ -2377,48 +2787,64 @@ namespace Pakal
 		if (const char* text = std::getenv("PAKAL_SHADOW_CASTERS")) fullCasters = std::string(text) == "full";
 		if (const char* text = std::getenv("PAKAL_SHADOW_MAX")) m_shadows.mapSize = std::min<uint32_t>(m_shadows.mapSize, std::max(256, std::atoi(text)));
 		MeshComponent3D_Bgfx::set_full_shadows(fullCasters);
+		// hex-tiling on the detiled grounds; PAKAL_HEX_TILING=0|1 to compare
+		bool hexTiling = preset.hexTiling;
+		if (const char* text = std::getenv("PAKAL_HEX_TILING")) hexTiling = std::string(text) != "0";
+		MeshComponent3D_Bgfx::set_hex_tiling(hexTiling);
+		// the sky's reflections and their strength; PAKAL_REFLECTIONS=<strength> (0: off) to compare
+		m_reflections = preset.reflections;
+		reflections_override(m_reflections);
+		m_contact_shadows = preset.contactShadows;
+		contact_shadows_override(m_contact_shadows);
 		m_antialias = preset.antialias;
 		if (!preset.bloom) m_post.bloomStrength = 0.0f;
 		if (!preset.clouds) m_shadows.cloudStrength = 0.0f;
 	}
 
-	// The built-in presets (a game may give its own: set_quality_preset). Four reads of the shadow map at every level:
-	// sixteen looked the same and a screen of leaves paid ~8 fps for them on a tablet
-	BgfxGraphicsSystem::QualityPreset BgfxGraphicsSystem::default_preset(Quality quality)
+	void BgfxGraphicsSystem::contact_shadows_override(float& strength)
 	{
-		QualityPreset preset;
-		switch (quality)
+		if (const char* text = std::getenv("PAKAL_CONTACT_SHADOWS")) strength = std::clamp(float(std::atof(text)), 0.0f, 1.0f);
+	}
+
+	void BgfxGraphicsSystem::reflections_override(float& strength)
+	{
+		if (const char* text = std::getenv("PAKAL_REFLECTIONS")) strength = std::clamp(float(std::atof(text)), 0.0f, 2.0f);
+	}
+
+	void BgfxGraphicsSystem::update_environment(const float sun[4], const float sunColor[4])
+	{
+		// made the first time a level asks for reflections (a game that never does pays nothing)
+		if (!m_environment_tried)
 		{
-		case Quality::Low:
-			preset.shadowMapMax = 2048;
-			preset.movingOnlyMap = 1024;
-			preset.postQuality = 0.3f;
-			break;
-		case Quality::Medium:
-			preset.shadowMapMax = 2048;
-			preset.postQuality = 0.5f;
-			break;
-		case Quality::High:
-			preset.shadowSpacing = 2.0f;
-			preset.fullCasters = true;
-			break;
-		case Quality::Ultra:
-			preset.shadowMapMin = 4096;
-			preset.shadowSpacing = 2.0f;
-			preset.fullCasters = true;
-			break;
-		case Quality::Extreme:
-			preset.shadowMapMin = 4096;
-			preset.shadowSpacing = 2.0f;
-			preset.fullCasters = true;
-			preset.antialias = preset.bloom = preset.clouds = true;
-			break;
+			m_environment_tried = true;
+			const bool gles = bgfx::getRendererType() == bgfx::RendererType::OpenGLES;
+			load_env_programs();
+			m_environment.create(gles ? 64 : 128, [this](const char* vs, const char* fs) { return load_program(vs, fs); }, m_sky_vb, m_sky_ib,
+				m_environment_view_id);
 		}
-		return preset;
+		EnvironmentInputs inputs;
+		for (int i = 0; i < 3; ++i)
+		{
+			inputs.skyTop[i] = m_sky_top[i];
+			inputs.skyHorizon[i] = m_sky_horizon[i];
+			inputs.sunDir[i] = sun[i];
+			inputs.sunColor[i] = sunColor[i];
+			inputs.ground[i] = m_ambient_ground[i];
+		}
+		inputs.clouds = m_sky_clouds;
+		m_environment.update(inputs);
+		if (m_environment.ready())
+		{
+			MeshComponent3D_Bgfx::set_environment_state(m_environment.texture(), m_reflections, m_environment.last_mip());
+			m_reflecting = true;
+		}
 	}
 
 	void BgfxGraphicsSystem::render_sky()
 	{
+		// no reflections unless this frame's sky makes them (a 2D view, a level without them)
+		MeshComponent3D_Bgfx::set_environment_state(BGFX_INVALID_HANDLE, 0.0f, 0.0f);
+		m_reflecting = false;
 		if (!bgfx::isValid(m_sky_program) || !bgfx::isValid(m_sky_vb))
 		{
 			return;
@@ -2442,6 +2868,7 @@ namespace Pakal
 			const float sunColor[4] = { m_light_color[0] / peak, m_light_color[1] / peak, m_light_color[2] / peak, m_sky_clouds };
 			set_uniform(m_u_sky_sun, "u_skySun", sun);
 			set_uniform(m_u_sky_sun_color, "u_skySunColor", sunColor);
+			if (m_reflections > 0.0f) update_environment(sun, sunColor);
 		}
 		bgfx::setVertexBuffer(0, m_sky_vb);
 		bgfx::setIndexBuffer(m_sky_ib);
@@ -2538,6 +2965,7 @@ namespace Pakal
 
 	void BgfxGraphicsSystem::render_meshes3d(float dt_seconds)
 	{
+		const bool alphaToCoverage = m_post_active ? m_post_msaa : m_upscale_active && m_frame_msaa;
 		update_grid();
 		// A crowd on screen (more than kFullRatePoses skinned models): the ones that carry nothing are posed every other
 		// frame, half of them each frame (their clips' clocks go on every frame). On a phone at 30 FPS posing was a third of
@@ -2548,7 +2976,28 @@ namespace Pakal
 		const bool halve = skinned > kFullRatePoses;
 		static unsigned frameParity = 0;
 		++frameParity;
+		pack_frame_lights();
 		unsigned crowdIndex = 0;
+
+		// The grass made on the GPU (solid blades by tiles, lit by the sun). First of the instanced draws: they all take the
+		// frame's instance buffer, and the grass's few bytes a tile must not wait behind thousands of copies and plants (a
+		// busy frame left the nearest grass out). The main view sorts the draws by depth all the same.
+		if (m_grass.available() && m_grass.count() > 0)
+		{
+			m_grass.set_scale(m_grassReachScale.load(std::memory_order_relaxed), m_grassDensityScale.load(std::memory_order_relaxed));
+			m_grass.set_shadows(m_grassShadows.load(std::memory_order_relaxed));
+			set_light_uniforms();
+			float eye[3];
+			MeshComponent3D_Bgfx::camera_eye(eye);
+			BgfxGrass::Frame frame;
+			frame.culled = MeshComponent3D_Bgfx::main_frustum(frame.planes);
+			MeshComponent3D_Bgfx::scatter_origin(frame.focus);
+			MeshComponent3D_Bgfx::wind(frame.wind);
+			frame.shadow = MeshComponent3D_Bgfx::sun_shadow(frame.shadowMap, frame.shadowMatrix, frame.shadowParams);
+			frame.white = MeshComponent3D_Bgfx::white_texture();
+			m_grass.render(m_main_view_id, eye, std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), frame);
+			Profiler::get().counter("gpu.grass_dropped", m_grass.dropped_tiles());
+		}
 
 		// GPU instancing: the static copies of one model (a town's palms, lamps, benches, plants: the same model hundreds of
 		// times) in one draw per material instead of one per copy. Copies that are faded, tinted, lightmapped or few (under
@@ -2622,17 +3071,45 @@ namespace Pakal
 				}
 				if (!seen.empty() && drawn)
 				{
-					set_uniform(m_u_light_dir, "u_lightDir", m_light_dir);
-					set_uniform(m_u_light_color, "u_lightColor", m_light_color);
-					set_uniform(m_u_ambient, "u_ambient", m_ambient);
-					set_uniform(m_u_ambient_ground, "u_ambientGround", m_ambient_ground);
+					set_light_uniforms();
 					drawn = MeshComponent3D_Bgfx::render_instances(m_main_view_id,
-						taken.front()->uses_pbr() ? m_pbr_inst_program : m_mesh_inst_program, seen, false);
+						lit_program(taken.front()->uses_pbr() ? m_pbr_inst_program : m_mesh_inst_program), seen, false, alphaToCoverage);
 				}
 				// bgfx out of room for instances this frame: these copies are drawn one by one below
 				if (drawn)
 				{
 					for (auto* copy : taken) copy->mark_instanced(m_instanceFrame);
+				}
+			}
+		}
+
+		// The scattered models (ground cover: a patch's grass in one draw), instanced on every renderer that has the programs,
+		// grouping or not; no shadow
+		if (bgfx::isValid(m_pbr_inst_program) && bgfx::isValid(m_mesh_inst_program))
+		{
+			PAKAL_PROFILE_SCOPE("gfx.scatter");
+			const uint64_t version = (uint64_t(m_meshesVersion) << 32) | MeshComponent3D_Bgfx::scatter_version();
+			if (version != m_scatteredVersion)
+			{
+				m_scatteredVersion = version;
+				m_scattered.clear();
+				for (auto* mesh : m_meshes3d)
+				{
+					if (mesh && mesh->scattered()) m_scattered.push_back(mesh);
+				}
+			}
+			bool lit = false;
+			for (auto* mesh : m_scattered)
+			{
+				if (!mesh->drawn_in_main_view()) continue;
+				if (!lit)
+				{
+					set_light_uniforms();
+					lit = true;
+				}
+				if (mesh->render_scatter(m_main_view_id, lit_program(mesh->uses_pbr() ? m_pbr_inst_program : m_mesh_inst_program), alphaToCoverage))
+				{
+					mesh->mark_instanced(m_instanceFrame);
 				}
 			}
 		}
@@ -2686,11 +3163,8 @@ namespace Pakal
 			// Light uniforms are set before each draw, so every mesh gets the same values (only for the ones drawn: most of a
 			// town is out of the frame)
 			if (!mesh->drawn_in_main_view()) continue;
-			set_uniform(m_u_light_dir, "u_lightDir", m_light_dir);
-			set_uniform(m_u_light_color, "u_lightColor", m_light_color);
-			set_uniform(m_u_ambient, "u_ambient", m_ambient);
-			set_uniform(m_u_ambient_ground, "u_ambientGround", m_ambient_ground);
-			mesh->render(m_main_view_id, program);
+			set_light_uniforms();
+			mesh->render(m_main_view_id, program, false, alphaToCoverage);
 		}
 
 		// Blended materials after every opaque one, so they see the full depth buffer; a faded model (a building or tree
@@ -2722,10 +3196,7 @@ namespace Pakal
 			{
 				continue;
 			}
-			set_uniform(m_u_light_dir, "u_lightDir", m_light_dir);
-			set_uniform(m_u_light_color, "u_lightColor", m_light_color);
-			set_uniform(m_u_ambient, "u_ambient", m_ambient);
-			set_uniform(m_u_ambient_ground, "u_ambientGround", m_ambient_ground);
+			set_light_uniforms();
 			mesh->render(m_transparent_view_id, program, true);
 		}
 	}
@@ -2793,8 +3264,275 @@ namespace Pakal
 	}
 	bgfx::ProgramHandle BgfxGraphicsSystem::program_for(const MeshComponent3D_Bgfx& mesh) const
 	{
-		if (mesh.is_skinned()) return mesh.uses_pbr() && bgfx::isValid(m_skin_pbr_program) ? m_skin_pbr_program : m_skin_program;
-		return mesh.uses_pbr() && bgfx::isValid(m_pbr_program) ? m_pbr_program : m_mesh_program;
+		if (mesh.is_skinned()) return lit_program(mesh.uses_pbr() && bgfx::isValid(m_skin_pbr_program) ? m_skin_pbr_program : m_skin_program);
+		return lit_program(mesh.uses_pbr() && bgfx::isValid(m_pbr_program) ? m_pbr_program : m_mesh_program);
+	}
+
+	bgfx::ProgramHandle BgfxGraphicsSystem::lit_program(bgfx::ProgramHandle plain) const
+	{
+		// this frame reflects the sky (render_sky): the variant with the reflections built in, where it was made
+		if (!m_reflecting) return plain;
+		for (const auto& [from, to] : m_env_programs)
+		{
+			if (from.idx == plain.idx) return bgfx::isValid(to) ? to : plain;
+		}
+		return plain;
+	}
+
+	void BgfxGraphicsSystem::update_clay_programs()
+	{
+		// the plain and the reflections' fs_mesh programs both give way to the plasticine's (it shows no reflection)
+		std::vector<std::pair<bgfx::ProgramHandle, bgfx::ProgramHandle>> clay = { { m_mesh_program, m_mesh_clay_program },
+			{ m_skin_program, m_skin_clay_program } };
+		for (const auto& [plain, env] : m_env_programs)
+		{
+			if (plain.idx == m_mesh_program.idx) clay.push_back({ env, m_mesh_clay_program });
+			if (plain.idx == m_skin_program.idx) clay.push_back({ env, m_skin_clay_program });
+		}
+		MeshComponent3D_Bgfx::set_clay_programs(std::move(clay));
+	}
+
+	void BgfxGraphicsSystem::load_env_programs()
+	{
+		// made the first time a level asks for reflections: the lit programs with them built in (fs_pbr_env, fs_mesh_env)
+		auto make = [this](bgfx::ProgramHandle plain, const char* vs, const char* fs)
+		{
+			m_env_programs.push_back({ plain, bgfx::isValid(plain) ? load_program(vs, fs) : bgfx::ProgramHandle(BGFX_INVALID_HANDLE) });
+		};
+		make(m_pbr_program, "vs_pbr", "fs_pbr_env");
+		make(m_skin_pbr_program, "vs_skin_pbr", "fs_pbr_env");
+		make(m_pbr_inst_program, "vs_pbr_inst", "fs_pbr_env");
+		make(m_mesh_program, "vs_mesh", "fs_mesh_env");
+		make(m_skin_program, "vs_skin", "fs_mesh_env");
+		make(m_mesh_inst_program, "vs_mesh_inst", "fs_mesh_env");
+		m_pbr_hex_env_program = load_program("vs_pbr", "fs_pbr_hex_env");
+		m_mesh_hex_env_program = load_program("vs_mesh", "fs_mesh_hex_env");
+		MeshComponent3D_Bgfx::set_hex_programs({ { m_pbr_program, m_pbr_hex_program }, { m_mesh_program, m_mesh_hex_program },
+			{ m_env_programs[0].second, m_pbr_hex_env_program }, { m_env_programs[3].second, m_mesh_hex_env_program } });
+		update_clay_programs();
+		m_lights_stale = true;   // their twins with the local lights, the next frame that has one
+	}
+
+	GraphicsSystem::FigureHandle BgfxGraphicsSystem::create_figure(const std::string& modelPath)
+	{
+		return m_figures.create([this, modelPath](Figure& figure, FigureClips& clips)
+		{
+			auto model = m_figureModels.find(modelPath);
+			if (model == m_figureModels.end())
+			{
+				std::unique_ptr<MeshComponent3D_Bgfx> prototype = MeshComponent3D_Bgfx::decode(modelPath);
+				if (!prototype || !prototype->upload())
+				{
+					LOG_WARNING("[BgfxGraphicsSystem] figure: model not read: %s", modelPath.c_str());
+					return false;
+				}
+				model = m_figureModels.emplace(modelPath, std::move(prototype)).first;
+			}
+			figure.mesh = std::make_unique<MeshComponent3D_Bgfx>(this);
+			figure.mesh->share_from(*model->second);
+			for (int i = 0; i < figure.mesh->get_animation_count(); ++i)
+				clips.emplace_back(figure.mesh->get_animation_name(i), float(figure.mesh->get_clip_length_seconds(i)));
+			return true;
+		});
+	}
+
+	void BgfxGraphicsSystem::destroy_figure(FigureHandle figure)
+	{
+		m_figures.destroy(figure);
+	}
+
+	void BgfxGraphicsSystem::place_figure(FigureHandle figure, float x, float y, float z, float yaw, float scale, float pitch, float roll)
+	{
+		execute_block([this, figure, x, y, z, yaw, scale, pitch, roll]()
+		{
+			Figure* found = m_figures.find(figure);
+			if (!found || !found->mesh) return;
+			found->mesh->set_position(x, y, z);
+			found->mesh->set_rotation(pitch, yaw, roll);
+			found->mesh->set_scale(scale);
+		});
+	}
+
+	void BgfxGraphicsSystem::play_figure_clip(FigureHandle figure, const std::string& clip, bool loop, float speed)
+	{
+		execute_block([this, figure, clip, loop, speed]()
+		{
+			Figure* found = m_figures.find(figure);
+			if (!found || !found->mesh) return;
+			MeshComponent3D_Bgfx& mesh = *found->mesh;
+			const int index = mesh.find_animation(clip);
+			if (index < 0)
+			{
+				if (found->unknownClips.insert(clip).second)
+					LOG_WARNING("[BgfxGraphicsSystem] figure %u: no clip '%s'", figure, clip.c_str());
+				return;
+			}
+			mesh.set_animation_speed(speed);
+			mesh.play_animation(index, loop);
+		});
+	}
+
+	void BgfxGraphicsSystem::show_figure(FigureHandle figure, bool shown)
+	{
+		execute_block([this, figure, shown]()
+		{
+			Figure* found = m_figures.find(figure);
+			if (found && found->mesh) found->mesh->set_visible(shown);
+		});
+	}
+
+	void BgfxGraphicsSystem::tint_figure(FigureHandle figure, float r, float g, float b)
+	{
+		execute_block([this, figure, r, g, b]()
+		{
+			Figure* found = m_figures.find(figure);
+			if (found && found->mesh) found->mesh->set_color(r, g, b);
+		});
+	}
+
+	std::vector<std::pair<std::string, float>> BgfxGraphicsSystem::figure_clips(FigureHandle figure) const
+	{
+		return m_figures.clips(figure);
+	}
+
+	void BgfxGraphicsSystem::set_stage_camera(const float eye[3], const float look[3], float fovYDegrees)
+	{
+		const std::array<float, 7> pose = { eye[0], eye[1], eye[2], look[0], look[1], look[2], fovYDegrees };
+		execute_block([this, pose]()
+		{
+			if (!m_stageCamera) m_stageCamera = std::make_unique<CameraComponent3D_Bgfx>(this);
+			m_stageCamera->set_perspective(pose[6], 0.1f, 500.0f);
+			m_stageCamera->set_position(pose[0], pose[1], pose[2]);
+			m_stageCamera->look_at(pose[3], pose[4], pose[5]);
+			set_active_camera(m_stageCamera.get());
+		});
+	}
+
+	void BgfxGraphicsSystem::set_stage_backdrop(float r, float g, float b)
+	{
+		// the sky in one colour, top to horizon, without clouds
+		execute_block([this, r, g, b]()
+		{
+			set_sky_colors(r, g, b, r, g, b);
+			set_sky_clouds(0.0f);
+		});
+	}
+
+	void BgfxGraphicsSystem::set_render_scale_hint(float scale, bool sharpen)
+	{
+		execute_block([this, scale, sharpen]()
+		{
+			if (scale > 0.0f)
+			{
+				set_fsr(sharpen);
+				set_render_scale(scale);
+			}
+			hold_governor(scale > 0.0f);
+		});
+	}
+
+	void BgfxGraphicsSystem::set_stage_look(const StageLook& look)
+	{
+		execute_block([this, look]()
+		{
+			set_directional_light(look.sunDirection[0], look.sunDirection[1], look.sunDirection[2], look.sunColor[0], look.sunColor[1], look.sunColor[2]);
+			set_ambient_light(look.ambient[0], look.ambient[1], look.ambient[2]);
+			set_ground_ambient_light(look.ambientGround[0], look.ambientGround[1], look.ambientGround[2]);
+			MeshComponent3D_Bgfx::set_style(look.gloss, 40.0f);
+			ShadowSettings shadows;
+			shadows.enabled = look.shadows;
+			shadows.strength = look.shadowStrength;
+			shadows.extent = look.shadowExtent;
+			shadows.mapSize = look.shadowMapSize;
+			shadows.receiverHeight = 3.0f;   // a table: nothing stands tall
+			set_shadows(shadows);
+			PostSettings post;
+			post.enabled = look.exposure != 1.0f || look.contrast != 1.0f || look.saturation != 1.0f || look.vignette > 0.0f
+				|| look.occlusion > 0.0f || look.glow > 0.0f;
+			post.exposure = look.exposure;
+			post.contrast = look.contrast;
+			post.saturation = look.saturation;
+			post.vignette = look.vignette;
+			post.aoStrength = look.occlusion;
+			post.aoRadius = look.occlusionRadius;
+			post.aoRange = look.occlusionRadius * 2.5f;
+			post.bloomStrength = look.glow;
+			post.bloomThreshold = look.glowThreshold;
+			set_post_process(post);
+		});
+	}
+
+	GraphicsSystem::ScatterHandle BgfxGraphicsSystem::create_scatter(const std::string& modelPath, std::vector<float> matrices, float reach, float grow)
+	{
+		if (matrices.size() < 16 || modelPath.empty()) return 0;
+		const ScatterHandle handle = m_nextScatter++;
+		// (a std::function is copied: the matrices go in a shared vector, moved into the patch once there)
+		auto copies = std::make_shared<std::vector<float>>(std::move(matrices));
+		execute_block([this, handle, modelPath, copies, reach, grow]()
+		{
+			auto model = m_scatterModels.find(modelPath);
+			if (model == m_scatterModels.end())
+			{
+				// (the model's first patch decodes it here, on the graphics thread: a level makes its cover while it loads)
+				std::unique_ptr<MeshComponent3D_Bgfx> prototype = MeshComponent3D_Bgfx::decode(modelPath);
+				if (!prototype || !prototype->upload())
+				{
+					LOG_WARNING("[BgfxGraphicsSystem] ground cover: model not read: %s", modelPath.c_str());
+					return;
+				}
+				model = m_scatterModels.emplace(modelPath, ScatterModel{ std::move(prototype), 0 }).first;
+			}
+			auto mesh = std::make_unique<MeshComponent3D_Bgfx>(this);
+			mesh->share_from(*model->second.prototype);
+			mesh->set_scatter(std::move(*copies), reach, grow);
+			++model->second.patches;
+			m_scatters[handle] = { &model->second, modelPath, std::move(mesh) };
+		});
+		return handle;
+	}
+
+	void BgfxGraphicsSystem::destroy_scatter(ScatterHandle handle)
+	{
+		if (handle == 0) return;
+		execute_block([this, handle]()
+		{
+			auto it = m_scatters.find(handle);
+			if (it == m_scatters.end()) return;
+			ScatterModel* model = it->second.model;
+			const std::string path = std::move(it->second.path);
+			m_scatters.erase(it);   // (the patch before the prototype it shares)
+			if (model && --model->patches == 0) m_scatterModels.erase(path);   // the model with the last patch of it
+		});
+	}
+
+	GraphicsSystem::GrassHandle BgfxGraphicsSystem::create_grass(GrassField field)
+	{
+		if (!(field.maxX > field.minX) || !(field.maxZ > field.minZ)) return 0;
+		const GrassHandle handle = m_nextGrass++;
+		// (a std::function is copied: the field's maps go in a shared copy)
+		auto data = std::make_shared<GrassField>(std::move(field));
+		execute_block([this, handle, data]() { m_grass.add(handle, *data); });
+		return handle;
+	}
+
+	void BgfxGraphicsSystem::destroy_grass(GrassHandle handle)
+	{
+		if (handle == 0) return;
+		execute_block([this, handle]() { m_grass.remove(handle); });
+	}
+
+	void BgfxGraphicsSystem::set_grass_scale(float reach, float density)
+	{
+		m_grassReachScale = std::max(0.0f, reach);
+		m_grassDensityScale = std::max(0.0f, density);
+	}
+
+	void BgfxGraphicsSystem::set_scatter_focus(float x, float y, float z) { MeshComponent3D_Bgfx::set_scatter_focus(x, y, z); }
+	void BgfxGraphicsSystem::set_scatter_scale(float scale) { MeshComponent3D_Bgfx::set_scatter_scale(scale); }
+	void BgfxGraphicsSystem::set_scatter_density(float density) { MeshComponent3D_Bgfx::set_scatter_density(density); }
+	void BgfxGraphicsSystem::set_foliage_lod(float nearMeters, float farMeters, float farShare, float nearShare)
+	{
+		MeshComponent3D_Bgfx::set_foliage_lod(nearMeters, farMeters, farShare, nearShare);
 	}
 
 	IParticleRenderer* BgfxGraphicsSystem::particle_renderer()

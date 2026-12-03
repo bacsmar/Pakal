@@ -1,6 +1,7 @@
 # Games and genres never see the backends (docs/ARCHITECTURE.md, "The core and the backends"): a game module or a genre
 # includes the engine's abstractions only, never a backend's classes (source/bgfx, source/sfml, the Box2D physics
-# system) nor a library the engine is built on (bgfx, bx, bimg, Box2D, SFML, RmlUi, imgui).
+# system) nor a library the engine is built on (bgfx, bx, bimg, Box2D, SFML, RmlUi, imgui, under imgui/ or dear-imgui/:
+# bgfx's 3rdparty folder, an include folder of Pakal, offers both).
 #
 # Run as a script: cmake -DPAKAL_ROOT=<the engine's folder> -P cmake/CheckBackendIncludes.cmake
 # It reads the files of game_genres/, games/ and examples/ and fails when one includes a backend header and is not in
@@ -16,7 +17,7 @@ get_filename_component(PAKAL_ROOT "${PAKAL_ROOT}" ABSOLUTE)
 
 # a backend's header: the third-party libraries, and the engine's backend classes. box2D/ (capital D) also holds the
 # engine's 2D physics (PhysicsWorld2D, PhysicsBody2D, CharacterController2D, Box2DQueries), which games may use
-set(BACKEND_INCLUDE "^[ \t]*#[ \t]*include[ \t]*[\"<](bgfx/|bx/|bimg/|box2d/|SFML/|sfml/|RmlUi/|imgui/|box2D/(Box2DPhysicsSystem|Box2DPhysicsListeners|B2DebugDrawBgfx|SpritePhysicsComponent_Box2D))")
+set(BACKEND_INCLUDE "^[ \t]*#[ \t]*include[ \t]*[\"<](bgfx/|bx/|bimg/|box2d/|SFML/|sfml/|RmlUi/|imgui/|dear-imgui/|box2D/(Box2DPhysicsSystem|Box2DPhysicsListeners|B2DebugDrawBgfx|SpritePhysicsComponent_Box2D))")
 
 set(pending "")
 foreach(list_file backend_includes_pending.txt backend_includes_pending.local.txt)

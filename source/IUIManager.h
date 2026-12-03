@@ -93,6 +93,12 @@ namespace Pakal
 		using ClickCallback = std::function<void(const std::string& element)>;
 		virtual unsigned add_click_listener(unsigned document, ClickCallback callback) { (void)document; (void)callback; return 0; }
 		virtual void remove_click_listener(unsigned listener) { (void)listener; }
+		// Drag and drop in a document: an element whose style lets it be dragged ("drag: clone" in RCSS: a copy follows the
+		// finger or the mouse) let go over another element. The callback gets the dragged element's id and the id of the one
+		// it was dropped on (each the nearest with an id, from the element itself up). A drag is not a click.
+		using DropCallback = std::function<void(const std::string& dragged, const std::string& onto)>;
+		virtual unsigned add_drop_listener(unsigned document, DropCallback callback) { (void)document; (void)callback; return 0; }
+		virtual void remove_drop_listener(unsigned listener) { (void)listener; }
 
 		// --- Data the documents show (the model of a model-view: the views are the documents, which bind to it) ---
 		// A model by name whose variables are the top members of a JSON object: numbers, text, booleans, lists and records,

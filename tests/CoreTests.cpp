@@ -91,6 +91,22 @@ namespace
 			check(engine.physics_system() && std::strcmp(engine.physics_system()->get_system_name(), "DummyPhysicsSystem") == 0,
 				"the physics system is the dummy one");
 			check(engine.input_manager() != nullptr, "there is an input manager (one without devices)");
+			if (GraphicsSystem* graphics = engine.graphics_system())
+			{
+				// the ground cover where nothing is drawn: no patch, and taking it away or steering it does nothing
+				const GraphicsSystem::ScatterHandle patch = graphics->create_scatter("grass.gltf", std::vector<float>(32, 0.0f), 40.0f, 8.0f);
+				check(patch == 0, "the dummy graphics make no ground cover");
+				graphics->destroy_scatter(patch);
+				graphics->set_scatter_focus(1.0f, 2.0f, 3.0f);
+				graphics->set_scatter_scale(0.5f);
+				graphics->set_scatter_density(0.5f);
+				// and no grass: a field is refused (0), and taking it away or scaling the grass does nothing
+				GraphicsSystem::GrassField field;
+				field.maxX = field.maxZ = 10.0f;
+				check(graphics->create_grass(field) == 0, "the dummy graphics make no grass");
+				graphics->destroy_grass(0);
+				graphics->set_grass_scale(0.5f, 0.5f);
+			}
 			check(engine.entity_manager() != nullptr, "there is an entity manager");
 			check(engine.get_ui_manager() != nullptr, "there is a UI manager (the dummy one)");
 			if (engine.entity_manager()) check_entities(*engine.entity_manager());

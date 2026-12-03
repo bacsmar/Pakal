@@ -49,7 +49,7 @@ Entities: two models
 | Components | Made by the systems (a sprite, a body, a sound) and set up asynchronously (tasks) | Made by the game; any game logic |
 | Update | Each system updates its own, on its thread, at its rate | `SimWorld` steps them in order, once per fixed step, on one thread |
 | Use it for | Scenery and objects loaded from data (prefabs), what is mostly content; games that need no determinism | A game's simulation: the same seed and input give the same game (replays, bots, networking) |
-| Used by | ContraGame, the feature lab, the scene loader | The TopDown module (its `Actor` is a `SyncEntity`) and its games |
+| Used by | the feature lab, the scene loader | The TopDown module (its `Actor` is a `SyncEntity`) and its games |
 
 Both live together; a game picks per thing. The rule between them: a synchronous simulation never reads an AsyncEntity
 (its state changes on other threads, at other rates); what draws a SyncEntity may be anything (a mesh, an AsyncEntity of

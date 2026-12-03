@@ -9,21 +9,30 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////////
 
 #pragma once
+#include <unordered_map>
+#include "BgfxGrass.h"
+#include "FigureBook.h"
 #include "FrameTiming.h"
 #include "GraphicsSystem.h"
 #include "ICameraComponent_Bgfx.h"
 #include "BgfxDebugUI.h"
 #include "GpuParticles.h"
+#include "UpscalerChoice.h"
+#include "BgfxEnvironment.h"
+#include "GovernorRules.h"
 
 #include <bgfx/bgfx.h>
 #include <atomic>
 #include <chrono>
+#include <algorithm>
 #include <array>
 #include <functional>
+#include <cstdlib>
 #include <string>
 #include <vector>
 #include <map>
 #include <mutex>
+#include <set>
 
 namespace Pakal
 {
@@ -75,6 +84,12 @@ namespace Pakal
 		bgfx::ViewId m_bloom_view_id = 9;       // bloom (Extreme): 9 the bright parts a quarter of the size, 10-13 their blur
 		bgfx::ViewId m_ao_view_id = 14;         // ambient occlusion: 14 at half the size, 15-16 its blur (across, down)
 		bgfx::ViewId m_clear_view_id = 17;      // clears the whole target first: a camera's viewport may cover only part of it (bars)
+		bgfx::ViewId m_environment_view_id = 18; // the reflections' cube (BgfxEnvironment): 18-23, its six faces, before the rest
+		BgfxEnvironment m_environment;
+		bool m_environment_tried = false;       // made (or failed) once: made the first time a level asks for reflections
+		float m_reflections = 0.0f;             // the reflections' strength (the quality level's "reflections"; 0: off)
+		void update_environment(const float sun[4], const float sunColor[4]);
+		static void reflections_override(float& strength);   // PAKAL_REFLECTIONS=<strength> (0: off), to compare
 		BgfxDebugUI m_debug_ui;
 		uint32_t m_width = 800;           // the size everything is drawn at (the camera, the interface, the input)
 		uint32_t m_height = 600;
@@ -86,6 +101,7 @@ namespace Pakal
 		// otherwise (a phone's settings, PAKAL_RENDER_SCALE).
 		uint32_t m_auto_render_height = 0;
 		float m_pending_render_scale = 0.0f; // set_render_scale, for the next frame (0: none)
+		bool m_upscale_unavailable = false;  // the upscale targets could not be made here: drawn at the screen's size
 		unsigned m_ao_divisor = 2, m_ao_taps = 0;
 		float m_ao_boost = 1.0f;
 		struct Governor
@@ -97,12 +113,15 @@ namespace Pakal
 			// while the frame's work takes more than 'load' of the frame's time (a phone with room to spare may be warm)
 			int thermalStepDown = 3, thermalLoadedStepDown = 2;
 			float thermalLoad = 0.7f;
-			float baseScale = 1.0f;          // the render scale it may go back up to
+			float baseScale = 1.0f;          // the render scale it started at (it goes back up to it first)
+			bool gpuMeasured = false;        // the GPU's timer gives a frame's time (then it may draw bigger than the start)
 			int slow = 0, spare = 0;         // seconds in a row too slow / with room to spare
 			int thermal = -1;                // the system's thermal status (Android 11+), -1 unknown
 			double secondsSinceDown = 1e9;   // since it last stepped down (going back up waits)
 			double secondsSinceUp = 1e9;     // since it last stepped up
 			double backoff = 1.0;            // the waits before stepping up, doubled each time a step up does not hold
+			int failedClimbs = 0;            // steps up that did not hold since the level started (governor_may_climb)
+			bool cutoutEffectsDropped = false;  // multisampling and stable SSAO can be shed before reducing the cap
 			bool fsrDropped = false;         // its first step: FSR's upscale traded for a plain stretch (far cheaper on phones)
 			bool lowestSet = false;          // the lowest quality's start taken (no FSR, a smaller picture)
 			// FSR tried again after it was dropped. Once a launch: what FSR costs is the GPU's, which a phone does not let us
@@ -160,6 +179,23 @@ namespace Pakal
 		bgfx::ProgramHandle m_mesh_program = BGFX_INVALID_HANDLE;
 		bgfx::ProgramHandle m_skin_program = BGFX_INVALID_HANDLE;
 		bgfx::ProgramHandle m_pbr_program = BGFX_INVALID_HANDLE;
+		bgfx::ProgramHandle m_pbr_hex_program = BGFX_INVALID_HANDLE;    // fs_pbr_hex: hex-tiled grounds only
+		bgfx::ProgramHandle m_mesh_hex_program = BGFX_INVALID_HANDLE;   // fs_mesh_hex
+		bgfx::ProgramHandle m_mesh_clay_program = BGFX_INVALID_HANDLE;  // fs_mesh_clay: the models set_clay shapes
+		bgfx::ProgramHandle m_skin_clay_program = BGFX_INVALID_HANDLE;
+		void update_clay_programs();
+		// the lit programs with the reflections built in, each by the plain one it stands for (load_env_programs)
+		std::vector<std::pair<bgfx::ProgramHandle, bgfx::ProgramHandle>> m_env_programs;
+		bgfx::ProgramHandle m_pbr_hex_env_program = BGFX_INVALID_HANDLE;
+		bgfx::ProgramHandle m_mesh_hex_env_program = BGFX_INVALID_HANDLE;
+		bool m_reflecting = false;   // this frame reflects the sky (the cube made, a level with reflections): the _env programs
+		bgfx::ProgramHandle lit_program(bgfx::ProgramHandle plain) const;
+		void load_env_programs();
+		// the lit programs' twins with the local lights built in, each by the program it stands for: made the first frame
+		// that has a light, and again for programs made since (load_lights_programs); a game with no light never makes them
+		std::vector<std::pair<bgfx::ProgramHandle, bgfx::ProgramHandle>> m_lights_programs;
+		bool m_lights_stale = true;
+		void load_lights_programs();
 		bgfx::ProgramHandle m_skin_pbr_program = BGFX_INVALID_HANDLE;   // a skinned model with a metal-rough material
 		// The program a model draws with: skinned or not, metal-rough (a normal map) or not
 		bgfx::ProgramHandle program_for(const MeshComponent3D_Bgfx& mesh) const;
@@ -171,6 +207,31 @@ namespace Pakal
 		// unregister; refreshed every so often too, for the models that finish loading)
 		std::vector<std::vector<MeshComponent3D_Bgfx*>> m_instanceGroups;
 		uint32_t m_meshesVersion = 1, m_groupsVersion = 0, m_groupsAge = 0, m_instanceFrame = 0;
+		// the scattered models (MeshComponent3D_Bgfx::set_scatter: ground cover), drawn instanced whether or not the copies
+		// are grouped; made again when a model comes or goes or one is scattered
+		std::vector<MeshComponent3D_Bgfx*> m_scattered;
+		// The ground cover made through create_scatter (graphics thread): each patch an instance of its model's prototype
+		// (decoded once, shared by the patches of that model; counted, and freed when its count is back to 0)
+		struct ScatterModel { std::unique_ptr<MeshComponent3D_Bgfx> prototype; size_t patches = 0; };
+		struct Scatter { ScatterModel* model = nullptr; std::string path; std::unique_ptr<MeshComponent3D_Bgfx> mesh; };
+		std::unordered_map<ScatterHandle, Scatter> m_scatters;
+		std::unordered_map<std::string, ScatterModel> m_scatterModels;
+		std::atomic<ScatterHandle> m_nextScatter{ 1 };
+		// The figures made through create_figure (FigureBook: built and removed on the graphics thread, in order): each an
+		// instance of its model's prototype (read once, kept until the system ends); their clips asked for from any thread
+		struct Figure { std::unique_ptr<MeshComponent3D_Bgfx> mesh; std::set<std::string> unknownClips; };
+		using FigureClips = FigureBook<Figure>::Clips;
+		// made in the constructor, in the .cpp: Figure holds a MeshComponent3D_Bgfx, which is incomplete here, and GCC builds
+		// a default member initializer's constructor (with the destructors it may need) in every file that includes this one
+		FigureBook<Figure> m_figures;
+		std::unordered_map<std::string, std::unique_ptr<MeshComponent3D_Bgfx>> m_figureModels;
+		std::unique_ptr<class CameraComponent3D_Bgfx> m_stageCamera;
+		// The grass made on the GPU (create_grass): its fields, drawn after the scattered models
+		BgfxGrass m_grass;
+		std::atomic<GrassHandle> m_nextGrass{ 1 };
+		std::atomic<float> m_grassReachScale{ 1.0f }, m_grassDensityScale{ 1.0f };
+		std::atomic<bool> m_grassShadows{ !(std::getenv("PAKAL_GRASS_SHADOWS") && std::string(std::getenv("PAKAL_GRASS_SHADOWS")) == "0") };
+		uint64_t m_scatteredVersion = 0;
 		// The models that stay put in squares of kGridCell meters, each with the box of what is in it: a frame walks only the
 		// squares the camera (or the sun's shadows into its view) can see, and the rest of the models (animated, moving,
 		// new) one by one. Made again every second, and at once when a model in it goes or moves.
@@ -188,6 +249,19 @@ namespace Pakal
 		bgfx::UniformHandle m_u_light_color = BGFX_INVALID_HANDLE;
 		bgfx::UniformHandle m_u_ambient = BGFX_INVALID_HANDLE;
 		bgfx::UniformHandle m_u_ambient_ground = BGFX_INVALID_HANDLE;
+		// Local lights (LocalLights.h): the game's lights (any thread, under the mutex), packed once a frame for the shaders
+		bgfx::UniformHandle m_u_local_lights = BGFX_INVALID_HANDLE;
+		bgfx::UniformHandle m_u_local_count = BGFX_INVALID_HANDLE;
+		std::mutex m_local_mutex;
+		std::vector<LocalLight> m_local_lights;
+		int m_local_most = 4;
+		float m_local_reach = 40.0f, m_local_fade = 0.25f;
+		float m_local_packed[kMostLocalLights * kLocalLightVec4s * 4] = {};
+		float m_local_count[4] = {};
+		// packs the frame's local lights (nearest the focus, within the limits): once a frame, before the draws
+		void pack_frame_lights();
+		// the sun's, the ambient's and the local lights' uniforms, set before each lit draw
+		void set_light_uniforms();
 		bgfx::UniformHandle m_u_sky_top = BGFX_INVALID_HANDLE;
 		bgfx::UniformHandle m_u_sky_horizon = BGFX_INVALID_HANDLE;
 		bgfx::UniformHandle m_u_sky_sun = BGFX_INVALID_HANDLE;
@@ -223,6 +297,9 @@ namespace Pakal
 		void render_meshes3d(float dt_seconds);
 		void create_post_resources();
 		void destroy_post_resources();
+		bool cutout_effects_allowed() const;
+		bool cutout_msaa_supported(bgfx::TextureFormat::Enum depth, bool sampleDepth) const;
+		bool stable_ssao_enabled() const;
 		bool prepare_post_target();       // (re)makes the frame target when the size changed; false when post-processing cannot run
 		void render_post();
 		// bgfx::setUniform, and the value kept when recording (record_uniforms): the frame's post, occlusion, bloom, FSR,
@@ -249,6 +326,7 @@ namespace Pakal
 		int m_shadow_taps = 2;             // the shadow's filter: taps on each side (2 at every level: four reads)
 		float m_shadow_spacing = 1.0f;     // and their spacing (texels)
 		bgfx::ProgramHandle m_shadow_program = BGFX_INVALID_HANDLE;
+		bgfx::ProgramHandle m_shadow_cutout_program = BGFX_INVALID_HANDLE;   // a shadow proxy's alpha-tested quads
 		bgfx::ProgramHandle m_shadow_skin_program = BGFX_INVALID_HANDLE;
 		bgfx::FrameBufferHandle m_shadow_target = BGFX_INVALID_HANDLE;
 		bgfx::TextureHandle m_shadow_depth = BGFX_INVALID_HANDLE;
@@ -265,6 +343,8 @@ namespace Pakal
 		bgfx::UniformHandle m_s_post_depth = BGFX_INVALID_HANDLE;
 		bgfx::VertexLayout m_post_layout;
 		uint32_t m_post_width = 0, m_post_height = 0;
+		bool m_post_msaa_requested = false, m_post_msaa = false;
+		bool m_frame_msaa_requested = false, m_frame_msaa = false;
 		bool m_post_active = false;       // this frame is drawn into the post-process target
 		bool m_antialias = false;         // the post pass smooths the edges (FXAA; Extreme)
 
@@ -289,8 +369,12 @@ namespace Pakal
 		void render_ao();
 		void destroy_ao();
 		bgfx::ProgramHandle m_ao_program = BGFX_INVALID_HANDLE;
+		bgfx::ProgramHandle m_ao_contact_program = BGFX_INVALID_HANDLE;   // fs_ao_contact: the occlusion and the contact shadows
+		float m_contact_shadows = 0.0f;   // their strength (the quality level's "contactShadows"; 0: off)
+		bool contact_shadows_on() const { return m_contact_shadows > 0.0f && bgfx::isValid(m_ao_contact_program); }
+		static void contact_shadows_override(float& strength);   // PAKAL_CONTACT_SHADOWS=<strength> (0: off), to compare
 		bgfx::ProgramHandle m_ao_blur_program = BGFX_INVALID_HANDLE;
-		bgfx::UniformHandle m_u_ao[3] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };
+		bgfx::UniformHandle m_u_ao[5] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };
 		bgfx::UniformHandle m_s_ao_input = BGFX_INVALID_HANDLE;
 		bgfx::UniformHandle m_s_ao_depth = BGFX_INVALID_HANDLE;
 		bgfx::UniformHandle m_s_post_ao = BGFX_INVALID_HANDLE;
@@ -300,12 +384,19 @@ namespace Pakal
 		bool m_ao_active = false;         // this frame's post pass darkens by the occlusion
 
 		// Upscaling: what goes to the screen is drawn into the frame target, then scaled up to the back buffer
+		bgfx::FrameBufferHandle create_scene_target(bgfx::TextureFormat::Enum colorFormat, bgfx::TextureFormat::Enum depthFormat,
+			uint64_t flags, uint64_t depthFlags, bgfx::TextureHandle& color, bgfx::TextureHandle& depth);
 		bool prepare_upscale();           // (re)makes the targets; false when the picture is drawn at the screen's size
+		void create_easu_target(uint32_t outW, uint32_t outH);
 		void render_upscale();
 		void destroy_upscale_resources();
 		void reset_backbuffer(void* newWindow = nullptr);   // (a new native window moves the main swap chain there)
 		bgfx::ProgramHandle m_easu_program = BGFX_INVALID_HANDLE;
 		bgfx::ProgramHandle m_rcas_program = BGFX_INVALID_HANDLE;
+		bgfx::ProgramHandle m_gsr_program = BGFX_INVALID_HANDLE;
+		bgfx::UniformHandle m_u_gsr[2] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };
+		bgfx::UniformHandle m_s_gsr_input = BGFX_INVALID_HANDLE;
+		bool upscaler_ready(UpscalerKind upscaler) const;   // its programs loaded
 		bgfx::FrameBufferHandle m_frame_target = BGFX_INVALID_HANDLE;
 		bgfx::TextureHandle m_frame_color = BGFX_INVALID_HANDLE;
 		bgfx::FrameBufferHandle m_easu_target = BGFX_INVALID_HANDLE;
@@ -334,6 +425,11 @@ namespace Pakal
 			float aoRadius = 0.8f;                  // meters
 			float aoBias = 0.08f;
 			float aoRange = 2.0f;                   // meters: what is farther does not occlude
+			// The contact shadows (a quality level's contactShadows turns them on): how far toward the sun they look, and how
+			// thick a surface in the way counts (m). A camera from above wants a thick one (a body seen from overhead is deep);
+			// a close one a thin one (else the far side of a body shades its near side)
+			float contactReach = 0.6f;
+			float contactThickness = 0.8f;
 			// How many samples the pass takes (1: all; less is cheaper and noisier). The quality level caps it.
 			float quality = 1.0f;
 			// Fog by distance from the camera (depth): toward 'fogColor' (the horizon's), from 'fogStart' meters on, with
@@ -403,43 +499,46 @@ namespace Pakal
 		//   Ultra: High with a 4096 shadow map at least, drawn 1080 px tall on Android.
 		//   Extreme: Ultra with the edges smoothed (FXAA), bloom and the clouds' shadows (when the look has them). Only when
 		//   asked for (the options, PAKAL_QUALITY): never a device's default.
-		enum class Quality { Low, Medium, High, Ultra, Extreme };
-		struct QualityPreset
-		{
-			uint32_t shadowMapMin = 0;     // the shadow map is the size the level asks for, kept within these (0: no bound)
-			uint32_t shadowMapMax = 0;
-			uint32_t movingOnlyMap = 0;    // under a lightmap, the map holds only what moves, at most this size (0: all of it)
-			int shadowTaps = 2;            // the shadow's filter: taps on each side (2: four reads; up to 4)
-			float shadowSpacing = 1.0f;    // and their spacing in texels (1: an edge over 3x3 texels, 2: over 4x4)
-			bool fullCasters = false;      // characters and trees cast with all their triangles (else simplified)
-			float postQuality = 1.0f;      // the most of the post-process's samples (0..1)
-			bool antialias = false;        // the edges smoothed (FXAA)
-			bool bloom = false;            // the bright parts glow (when the look has bloom)
-			bool clouds = false;           // the clouds' shadows (when the look has them)
-		};
-		static QualityPreset default_preset(Quality quality);
+		// (QualityProfile.h: the levels and their presets, with no backend)
+		using Quality = Pakal::Quality;
+		using QualityPreset = Pakal::QualityPreset;
+		static QualityPreset default_preset(Quality quality) { return default_quality_preset(quality); }
+		// A game's quality file (QualityProfile.h): its presets, where a device starts, the governor's steps and thermal
+		// rule, the screen-space occlusion's cost. Then set_quality_level(-1) starts at the profile's level.
+		// Any thread: applied on the next frame.
+		void set_quality_profile(const QualityProfile& profile) override;
 		void set_quality_preset(Quality quality, const QualityPreset& preset) { m_presets[size_t(quality)] = preset; apply_quality(); }
 		const QualityPreset& get_quality_preset(Quality quality) const { return m_presets[size_t(quality)]; }
-		void set_quality(Quality quality) { m_quality = quality; apply_quality(); }
+		void set_quality(Quality quality);
 		int quality_levels() const override { return static_cast<int>(Quality::Extreme) + 1; }
 		int get_quality_level() const override { return static_cast<int>(m_quality); }
 		void set_quality_level(int level) override { m_qualityRequest.store(level < 0 ? -1 : std::min(level, quality_levels() - 1)); }
+		int default_quality_level() const override { return static_cast<int>(default_quality()); }
+		void set_upscaling(bool on) override { set_fsr(on); }
+		bool get_upscaling() const override { return get_fsr(); }
 		Quality get_quality() const { return m_quality; }
 		// PAKAL_QUALITY=low|medium|high|ultra|extreme, else Ultra on desktops and, on Android, a level from the system's age
 		static Quality default_quality();
-		static const char* quality_name(Quality quality);
+		// default_quality, unless the game's profile says where this platform starts (PAKAL_QUALITY still wins)
+		Quality device_quality() const;
+		static const char* quality_name(Quality quality) { return Pakal::quality_name(quality); }
 		// The picture fades into a color (amount 1 covers the whole screen, 0 shows the game). Works with or without the
 		// post-process settings: a fade turns the post pass on (with neutral grading) while it is visible.
 		// The sketch look (the player's option): the picture drawn as an etching on warm paper, this strong (0: off). It runs in
 		// the post-process pass, which it turns on by itself.
-		void set_sketch(float strength) { m_sketch = strength; }
+		void set_sketch(float strength) override { m_sketch = strength; }
 		float get_sketch() const { return m_sketch; }
 		void set_screen_fade(float r, float g, float b, float amount) { m_fade[0] = r; m_fade[1] = g; m_fade[2] = b; m_fade[3] = amount; }
 		float get_screen_fade() const { return m_fade[3]; }
 
 	private:
 		void apply_quality();
+		// the share of the screen drawn at while upscaling (or not): the level's renderScale, else the settings'
+		float start_scale(bool upscaling) const;
 		Quality m_quality = default_quality();
+		int m_profileStart = -1;   // the game's profile's starting level (-1: the device's own)
+		std::mutex m_profileMutex;
+		std::unique_ptr<QualityProfile> m_pendingProfile;   // set_quality_profile's, for the next frame
 		std::array<QualityPreset, 5> m_presets = { default_preset(Quality::Low), default_preset(Quality::Medium),
 			default_preset(Quality::High), default_preset(Quality::Ultra), default_preset(Quality::Extreme) };
 		PostSettings m_postWanted;
@@ -472,17 +571,44 @@ namespace Pakal
 		std::shared_ptr<TexturePreload> preload_textures(const std::vector<std::string>& paths) override;
 		void release_preloaded() override;
 		IParticleRenderer* particle_renderer() override;
+		ScatterHandle create_scatter(const std::string& modelPath, std::vector<float> matrices, float reach, float grow) override;
+		void destroy_scatter(ScatterHandle handle) override;
+		FigureHandle create_figure(const std::string& modelPath) override;
+		void destroy_figure(FigureHandle figure) override;
+		void place_figure(FigureHandle figure, float x, float y, float z, float yaw, float scale = 1.0f, float pitch = 0.0f,
+			float roll = 0.0f) override;
+		void play_figure_clip(FigureHandle figure, const std::string& clip, bool loop, float speed = 1.0f) override;
+		void show_figure(FigureHandle figure, bool shown) override;
+		void tint_figure(FigureHandle figure, float r, float g, float b) override;
+		std::vector<std::pair<std::string, float>> figure_clips(FigureHandle figure) const override;
+		void set_stage_camera(const float eye[3], const float look[3], float fovYDegrees) override;
+		void set_stage_backdrop(float r, float g, float b) override;
+		void set_stage_look(const StageLook& look) override;
+		void set_render_scale_hint(float scale, bool sharpen = false) override;
+		void set_scatter_focus(float x, float y, float z) override;
+		void set_scatter_scale(float scale) override;
+		void set_scatter_density(float density) override;
+		void set_foliage_lod(float nearMeters, float farMeters, float farShare, float nearShare = 1.0f) override;
+		GrassHandle create_grass(GrassField field) override;
+		void destroy_grass(GrassHandle handle) override;
+		void set_grass_scale(float reach, float density) override;
+		void set_grass_shadows(bool on) override { m_grassShadows = on; }
+		void set_local_lights(std::vector<LocalLight> lights) override;
+		void set_local_light_limits(int most, float reach, float fade) override;
 		// The window of the app changed (Android gives a new surface when the app comes back from the background): bgfx draws on it
 		// width x height: what the picture is drawn at; outputWidth x outputHeight: the window's buffers when bigger (scaled up)
 		void set_native_window(void* window, unsigned width, unsigned height, unsigned outputWidth = 0, unsigned outputHeight = 0);
-		// How the picture is scaled up to the screen when it is drawn smaller: FSR 1 (edges rebuilt, then sharpened) or a
-		// plain bilinear stretch (what the system compositor does), to compare
-		enum class Upscaler { Bilinear, Fsr };
-		void set_upscaler(Upscaler upscaler) { m_upscaler = upscaler; }
+		// How the picture is scaled up to the screen when it is drawn smaller: a plain bilinear stretch, FSR 1 (edges rebuilt,
+		// then sharpened: two passes) or Snapdragon GSR 1 (the same in one pass, made for phones). UpscalerChoice.h says which
+		// GPU gets which. One that is not there here (its shaders missing) is refused: the plain stretch instead
+		using Upscaler = UpscalerKind;
+		void set_upscaler(Upscaler upscaler);
 		Upscaler get_upscaler() const { return m_upscaler; }
-		// The player's option: FSR on draws the picture at the settings' fsr_scale of the screen and scales it up with FSR 1 (the
-		// governor may draw it smaller still); off draws it at plain_scale (the screen's size on a desktop) and the governor only
-		// lowers the frame cap. Applied at the next frame.
+		// The edge upscaler this GPU uses when the player's option asks for one (GSR on a phone, FSR on a computer)
+		Upscaler get_edge_upscaler() const { return m_edge_upscaler; }
+		// The player's option ("FSR" in a game's menu): on draws the picture at the settings' fsr_scale of the screen and scales
+		// it up with this GPU's edge upscaler (get_edge_upscaler; the governor may draw it smaller still); off draws it at
+		// plain_scale (the screen's size on a desktop) and the governor only lowers the frame cap. Applied at the next frame.
 		void set_fsr(bool on);
 		bool get_fsr() const { return m_fsr; }
 		bool is_upscaling() const { return m_output_width > m_width || m_output_height > m_height; }
@@ -492,7 +618,8 @@ namespace Pakal
 		uint32_t get_output_height() const { return m_output_height ? m_output_height : m_height; }
 		// The share of the screen's size the picture is drawn at (1: the screen's), the rest made up by the upscaler: FSR's
 		// modes are 0.77 (ultra quality), 0.67 (quality), 0.59 (balanced), 0.5 (performance). Applied at the next frame.
-		void set_render_scale(float scale) { m_pending_render_scale = scale; }
+		// (a GPU that cannot scale the picture up keeps it at the screen's size)
+		void set_render_scale(float scale) { m_pending_render_scale = m_upscale_unavailable ? std::max(scale, 1.0f) : scale; }
 		float get_render_scale() const { return float(m_height) / float(get_output_height()); }
 		// Performance governor (phones): watches how long each frame takes and the system's thermal status, and steps the
 		// picture down when the device cannot hold it (FSR traded for a plain stretch, then the frame cap one step at a time,
@@ -573,7 +700,12 @@ namespace Pakal
 		// Development panels (Dear ImGui): games add their own with get_debug_ui().add_panel(...)
 		BgfxDebugUI& get_debug_ui() { return m_debug_ui; }
 	private:
-		Upscaler m_upscaler = Upscaler::Fsr;
+#if BX_PLATFORM_ANDROID
+		Upscaler m_edge_upscaler = Upscaler::Gsr;   // (until the programs are loaded: UpscalerChoice.h decides)
+#else
+		Upscaler m_edge_upscaler = Upscaler::Fsr;
+#endif
+		Upscaler m_upscaler = m_edge_upscaler;
 		bool m_fsr = true;
 		float m_sharpness = 0.25f;   // RCAS: stops below the most sharpening; negative: no RCAS pass
 	public:
@@ -623,7 +755,7 @@ namespace Pakal
 		bool m_gpuProfiler = false, m_gpuProfilerAsked = false;
 		bool m_cameraHeld = false;
 		float m_heldEye[3] = {}, m_heldLook[3] = {};
-		void profile_frame(double frameMs);
+		void profile_frame(bool stableAoThisFrame);
 		uint32_t m_frameNumber = 0;          // what bgfx::frame returned last
 		bgfx::ViewId m_picture_view_id = 30; // a model's picture (30), then its copy for reading back (31)
 		// Before the frame is submitted: the next picture drawn; after: the ones read back handed over

@@ -7,27 +7,27 @@
 
 ## Tiled scene conversion
 
-`pakal_tiled_scene.py` converts the current solid-rectangle Pakal scene format to and from Tiled `.tmj` maps. It is intended for the ContraGame placeholder levels.
+`pakal_tiled_scene.py` converts the current solid-rectangle Pakal scene format to and from Tiled `.tmj` maps. It was written for an early 2D sample's levels and converts any scene in that format.
 
 Open the generated maps in Tiled:
 
 ```bash
-tiled examples/ContraGame/Assets/tiled/level1.tmj
-tiled examples/ContraGame/Assets/tiled/level2.tmj
+tiled my_game/Assets/tiled/level1.tmj
+tiled my_game/Assets/tiled/level2.tmj
 ```
 
 Generate or refresh Tiled maps from Pakal scene JSON:
 
 ```bash
-python3 tools/pakal_tiled_scene.py pakal-to-tiled examples/ContraGame/Assets/scenes/level1.json examples/ContraGame/Assets/tiled/level1.tmj
-python3 tools/pakal_tiled_scene.py pakal-to-tiled examples/ContraGame/Assets/scenes/level2.json examples/ContraGame/Assets/tiled/level2.tmj
+python3 tools/pakal_tiled_scene.py pakal-to-tiled my_game/Assets/scenes/level1.json my_game/Assets/tiled/level1.tmj
+python3 tools/pakal_tiled_scene.py pakal-to-tiled my_game/Assets/scenes/level2.json my_game/Assets/tiled/level2.tmj
 ```
 
 Convert an edited Tiled map back to the runtime scene JSON:
 
 ```bash
-python3 tools/pakal_tiled_scene.py tiled-to-pakal examples/ContraGame/Assets/tiled/level1.tmj examples/ContraGame/Assets/scenes/level1.json
-python3 tools/pakal_tiled_scene.py tiled-to-pakal examples/ContraGame/Assets/tiled/level2.tmj examples/ContraGame/Assets/scenes/level2.json
+python3 tools/pakal_tiled_scene.py tiled-to-pakal my_game/Assets/tiled/level1.tmj my_game/Assets/scenes/level1.json
+python3 tools/pakal_tiled_scene.py tiled-to-pakal my_game/Assets/tiled/level2.tmj my_game/Assets/scenes/level2.json
 ```
 
 Important object names:

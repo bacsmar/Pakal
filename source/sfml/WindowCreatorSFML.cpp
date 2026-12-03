@@ -55,6 +55,14 @@ WindowArgs WindowCreatorSFML::setup_window(unsigned windowId, const tmath::vecto
 
 	m_window_created = true;
 	m_window_handle = reinterpret_cast<void*>(m_window->getSystemHandle());
+	// the keys and pads are read from the system's state, whatever window has the focus: a window that opens behind
+	// another (a game launched by a tool, a click elsewhere while it loads) must not act on what is typed there, so its
+	// focus is what the system says now, not assumed (QA M-KBM-3: an R typed in another window restarted a level)
+	// (a foreground launch may not have it yet: its GainedFocus event follows at once and sets it)
+	const bool focused = m_window->hasFocus();   // (asked once: the three below agree)
+	WindowFocus_SFML::set_focused(focused);
+	m_os_manager->set_window_focused(focused);
+	LOG_INFO("[Window] made %s the focus", focused ? "with" : "without");
 	
 	WindowArgs args;
 	args.windowId = static_cast<unsigned>(reinterpret_cast<uintptr_t>(m_window_handle));
@@ -118,9 +126,11 @@ void WindowCreatorSFML::process_window_events()
 			}
 				break;
 			case sf::Event::LostFocus:	
-				m_os_manager->event_window_focused(false);	break;
+				LOG_INFO("[Window] focus lost");   // (every change logged where it comes from: QA L3-1)
+				m_os_manager->set_window_focused(false);	break;
 			case sf::Event::GainedFocus: 
-				m_os_manager->event_window_focused(true); break;
+				LOG_INFO("[Window] focus gained");
+				m_os_manager->set_window_focused(true); break;
 			case sf::Event::TextEntered: 
 			{
 				TextArgs args;

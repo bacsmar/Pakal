@@ -33,6 +33,11 @@ namespace Pakal
 			std::lock_guard<std::mutex> lock(m_mutex);   // the interface's thread
 			m_clicks.push_back(element);
 		});
+		m_dropListener = m_ui->add_drop_listener(m_id, [this](const std::string& dragged, const std::string& onto)
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);   // the interface's thread
+			m_drops.push_back({ dragged, onto });
+		});
 		return true;
 	}
 
@@ -42,6 +47,7 @@ namespace Pakal
 		m_loaded = false;
 		m_shown.clear();
 		m_ui->remove_click_listener(m_listener);
+		m_ui->remove_drop_listener(m_dropListener);
 		m_ui->unload_document(m_id);
 	}
 
@@ -106,5 +112,13 @@ namespace Pakal
 		std::vector<std::string> pressed;
 		pressed.swap(m_clicks);
 		return pressed;
+	}
+
+	std::vector<UiPanel::Drop> UiPanel::drops()
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		std::vector<Drop> dropped;
+		dropped.swap(m_drops);
+		return dropped;
 	}
 }

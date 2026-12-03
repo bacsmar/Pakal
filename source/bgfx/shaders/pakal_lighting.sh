@@ -3,13 +3,25 @@
 #define PAKAL_LIGHTING_SH
 
 #include "pakal_precision.sh"
+// Hex-tiling's code goes only into the shaders built for it (fs_pbr_hex, fs_mesh_hex: PAKAL_HEX_TILING 1). In the others
+// it would cost every lit pixel registers even with the uniform off (an Adreno 650 drew 8 ms a frame slower with it there).
+#ifndef PAKAL_HEX_TILING
+#define PAKAL_HEX_TILING 0
+#endif
+#if PAKAL_HEX_TILING
+#include "pakal_hextile.sh"
+// a ground layer's read: hex-tiled when 'hex' (1 + the tiles' turn) is on
+#define GROUND_READ(_out, _sampler, _uv, _hex) { if ((_hex) > 0.0) { HEX_TILE(_out, _sampler, _uv, (_hex) - 1.0); } else { _out = texture2D(_sampler, _uv); } }
+#else
+#define GROUND_READ(_out, _sampler, _uv, _hex) { _out = texture2D(_sampler, _uv); }
+#endif
 
 PAKAL_SAMPLER2DSHADOW_HIGH(s_shadowMap, 4);   // compared by the sampler (BGFX_SAMPLER_COMPARE_LEQUAL), filtered
 
 uniform mat4 u_shadowMtx;     // world to the sun's view, with the texture's offset and scale (and depth) already applied
 uniform vec4 u_shadowParams;  // x: strength (0: no shadows), y: depth bias, z: 1 / map size, w: offset along the normal
                               // (meters)
-uniform vec4 u_shadowFilter;  // x: the filter's taps on each side (2 to 4), y: their spacing (texels)
+uniform vec4 u_shadowFilter;  // x: the filter's taps on each side (2 to 4; 1: a single read), y: their spacing (texels)
 
 PAKAL_SAMPLER3D_HIGH(s_giVolume, 5);
 
@@ -136,7 +148,13 @@ float sun_visibility(vec3 worldPos, vec3 n)
 			float spacing = u_shadowParams.z * u_shadowFilter.y;
 			float taps = u_shadowFilter.x;
 			float lit = 0.0;
-			if (taps > 2.5)
+			if (taps < 1.5)
+			{
+				// one read (the scattered ground cover: thousands of small leaves, where a soft edge is not seen and every read
+				// costs on a phone; the sampler's own comparison still blends the four texels around)
+				lit = shadow2D(s_shadowMap, vec3(proj.xy, depth));
+			}
+			else if (taps > 2.5)
 			{
 				float center = (taps - 1.0) * 0.5;
 				for (int ix = 0; ix < 4; ++ix)
@@ -174,13 +192,18 @@ vec2 ground_second_uv(vec2 uv)
 
 // How much of the second read shows here (patches several meters wide), and the color's slow rise and fall over the
 // ground (lighter and darker regions): applied to the two reads mixed
-vec4 ground_detile(vec4 first, vec4 second, vec2 worldXZ, vec4 ground)
+// the color's slow rise and fall over the ground (ground.y: how much)
+vec4 ground_macro(vec4 texel, vec2 worldXZ, vec4 ground)
 {
-	float n = ground_noise(worldXZ * 0.08) * 0.7 + ground_noise(worldXZ * 0.23) * 0.3;
-	vec4 texel = mix(first, second, smoothstep(0.3, 0.7, n) * ground.x);
 	float m = ground_noise(worldXZ * 0.021 + vec2(5.2, 1.3)) * 0.65 + ground_noise(worldXZ * 0.09 + vec2(2.7, 8.1)) * 0.35;
 	texel.rgb *= 1.0 + ground.y * (m - 0.5) * 2.0;
 	return texel;
+}
+
+vec4 ground_detile(vec4 first, vec4 second, vec2 worldXZ, vec4 ground)
+{
+	float n = ground_noise(worldXZ * 0.08) * 0.7 + ground_noise(worldXZ * 0.23) * 0.3;
+	return ground_macro(mix(first, second, smoothstep(0.3, 0.7, n) * ground.x), worldXZ, ground);
 }
 
 // Other surfaces mixed into the ground in patches (materials.xml mix="..." and mix2="..."): grass with darker grass and
@@ -200,16 +223,27 @@ float ground_patches(vec2 p, vec4 layer, vec2 seed)
 	return smoothstep(layer.y - layer.w, layer.y + layer.w, n);
 }
 
-vec4 ground_mix(vec4 texel, vec2 worldXZ)
+// 'hex' (u_ground.w): 1 + how far each tile turns with hex-tiling on (a quality level's hexTiling), 0 off. Each layer is then
+// read three times over a hex grid (pakal_hextile.sh) instead of once, so its repeats never line up.
+vec4 ground_mix(vec4 texel, vec2 worldXZ, float hex)
 {
+	if (u_groundMix0.z < 0.0)
+	{
+		if (u_groundMix0.w == 0.0) return texel;
+		vec4 detail;
+		GROUND_READ(detail, s_groundMix0, worldXZ * u_groundMix0.x, hex);
+		return vec4(texel.rgb * (0.55 + detail.r * 0.9), texel.a);
+	}
 	if (u_groundMix0.x > 0.0)
 	{
-		vec4 other = texture2D(s_groundMix0, worldXZ * u_groundMix0.x);
+		vec4 other;
+		GROUND_READ(other, s_groundMix0, worldXZ * u_groundMix0.x, hex);
 		texel = mix(texel, other, ground_patches(worldXZ, u_groundMix0, vec2(3.7, 1.9)));
 	}
 	if (u_groundMix1.x > 0.0)
 	{
-		vec4 other = texture2D(s_groundMix1, worldXZ * u_groundMix1.x + vec2(0.37, 0.61));
+		vec4 other;
+		GROUND_READ(other, s_groundMix1, worldXZ * u_groundMix1.x + vec2(0.37, 0.61), hex);
 		texel = mix(texel, other, ground_patches(worldXZ, u_groundMix1, vec2(8.3, 4.1)));
 	}
 	return texel;

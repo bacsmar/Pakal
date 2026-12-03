@@ -91,10 +91,25 @@ namespace Pakal
 		return true;
 	}
 
-	void NetHost::close()
+	void NetHost::close(uint32_t lingerMs)
 	{
 		if (!m_host) return;
-		// a polite goodbye to whoever is there, sent now
+		if (lingerMs > 0 && !m_peers.empty())
+		{
+			// a goodbye after what is queued (ENet sends the disconnect once the reliable packets before it are through),
+			// serviced until every peer acknowledges it or the time is up
+			for (const auto& peer : m_peers) enet_peer_disconnect_later(peer.peer, 0);
+			size_t left = m_peers.size();
+			const enet_uint32 until = enet_time_get() + lingerMs;
+			ENetEvent event;
+			while (left > 0 && enet_time_get() < until)
+			{
+				const int got = enet_host_service(m_host, &event, 10);
+				if (got > 0 && event.type == ENET_EVENT_TYPE_DISCONNECT) --left;
+				else if (got > 0 && event.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(event.packet);
+			}
+		}
+		// a polite goodbye to whoever is still there, sent now
 		for (const auto& peer : m_peers) enet_peer_disconnect_now(peer.peer, 0);
 		enet_host_flush(m_host);
 		enet_host_destroy(m_host);

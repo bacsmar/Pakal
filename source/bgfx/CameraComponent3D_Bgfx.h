@@ -29,7 +29,11 @@ namespace Pakal
 		virtual ~CameraComponent3D_Bgfx();
 
 		void set_perspective(float fovYDegrees, float nearPlane = 0.1f, float farPlane = 2000.0f);
+		// Where it draws in the frame (pixels of the render size). Until a game sets one, the camera draws over the whole
+		// frame at its current size: a window resized or maximized keeps the picture filling it
 		void set_viewport(int x, int y, int width, int height);
+		// The rect it draws in for a frame of that render size: the one set_viewport gave, else all of it
+		void viewport_for(uint32_t renderWidth, uint32_t renderHeight, int out[4]) const;
 
 		void set_position(float x, float y, float z);
 		void set_position(const tmath::vectorn<float, 3>& pos);
@@ -90,6 +94,9 @@ namespace Pakal
 		float m_nearPlane;
 		float m_farPlane;
 		int m_viewport[4];
+		void refresh_viewport();
+		bool m_viewportSet = false;   // set_viewport called: the rect stays; else it follows the frame's size
+		int m_applied[4] = { 0, 0, 1280, 720 };   // the rect the matrices were made for (its aspect)
 
 		bool m_matricesDirty;
 		BgfxGraphicsSystem* m_graphics_system;

@@ -196,7 +196,11 @@ def referenced_files(level_dirs, shared_roots, documents=()):
         elif isinstance(value, str) and ('/' in value or '\\' in value) and len(value) < 400:
             # next to the document, or from the game's folder ("Assets/...": the games' rules name models so)
             for path in ((base / value).resolve(), (DESKTOP_ASSETS.parent / value).resolve()):
-                if path.is_file() and under_root(path):
+                try:
+                    is_file = path.is_file()
+                except OSError:   # (a sentence with a '/', no path: a part longer than the system's names, ENAMETOOLONG)
+                    continue
+                if is_file and under_root(path):
                     found.add(path)
 
     for level in level_dirs:
@@ -311,10 +315,15 @@ def stage_assets(stage, game='zombies', raw_textures=False):
     zombies = DESKTOP_ASSETS / 'zombies'
     skip_dirs = set()
     skip_names = {'level_map.svg', 'combat-fixture.json'}
-    wanted = [(zombies / 'hollywood_s01t01', 'Assets/zombies/hollywood_s01t01'),
-              (zombies / 'downtown_survival_01', 'Assets/zombies/downtown_survival_01'),
+    wanted = [(zombies / 'downtown_survival_01', 'Assets/zombies/downtown_survival_01'),
               (zombies / 'downtown', 'Assets/zombies/downtown'),
               (BUILD / 'apk_assets' / 'Assets' / 'shaders', 'Assets/shaders')]
+    # the original level (from the old game's data): with only the free packs there is none, and Downtown plays with the
+    # free rules (silent, no shot effects), as on the desktop
+    if (zombies / 'hollywood_s01t01').is_dir():
+        wanted.insert(0, (zombies / 'hollywood_s01t01', 'Assets/zombies/hollywood_s01t01'))
+    else:
+        print('no hollywood_s01t01 (only the free packs): Downtown plays with the free rules, silent and without shot effects')
     if game == 'zombies':
         wanted += [(DESKTOP_ASSETS / 'ui', 'Assets/ui'), (DESKTOP_ASSETS / 'game', 'Assets/game')]
     else:   # its own interface and campaign
@@ -555,7 +564,11 @@ def seal_pack(stage, game):
     for folder in pack['folders']:
         if (stage / 'Assets' / folder).is_dir():
             shutil.move(str(stage / 'Assets' / folder), str(sealed / folder))
-    run([sys.executable, ROOT / 'tools' / 'pakal_pack.py', sealed, stage / pack['file'], found.group(1)], hidden=(found.group(1),))
+    # sealed in this process (pakal_pack.seal_folder): a child's command line with the key would show in any process listing
+    sys.path.insert(0, str(ROOT / 'tools'))
+    import pakal_pack
+    count = pakal_pack.seal_folder(str(sealed), str(stage / pack['file']), found.group(1))
+    print(f'> pakal_pack.seal_folder {sealed} {stage / pack["file"]} ***: {count} files')
     shutil.rmtree(sealed)
     write_asset_list(stage)
 

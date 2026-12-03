@@ -33,7 +33,7 @@
 }
 ```
 
-## Usage Example (ContraGame)
+## Usage Example
 
 ```cpp
 #include "resources/AssetLoader.h"
@@ -79,7 +79,6 @@ More components can be added by extending the `create_component_from_json()` met
 
 - `source/resources/SimpleJsonParser.h/cpp` - JSON parsing
 - `source/resources/AssetLoader.h/cpp` - Entity creation from JSON
-- `examples/ContraGame/Assets/entities.json` - Example entity definitions
 
 ## See Also
 

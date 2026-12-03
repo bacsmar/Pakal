@@ -1534,7 +1534,8 @@ namespace
 			char language[3] = {};
 			AConfiguration_getLanguage(g_app->config, language);
 			OSMgr.set_language(std::string(language));
-			LOG_INFO("[Android] language %s", language);
+			OSMgr.set_smallest_screen_dp(AConfiguration_getSmallestScreenWidthDp(g_app->config));
+			LOG_INFO("[Android] language %s, smallest screen side %d dp", language, OSMgr.smallest_screen_dp());
 		}
 		OSMgr.set_share_handler([](const std::string& path, const std::string& title) { return share_with_activity(path, title); });
 		OSMgr.set_http_post_handler([](const std::string& url, const Pakal::OSManager::HttpHeaders& headers, const std::string& body, int timeoutMs)
