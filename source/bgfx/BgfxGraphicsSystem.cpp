@@ -124,7 +124,8 @@ namespace Pakal
 {
 	BgfxGraphicsSystem::BgfxGraphicsSystem(const Settings& settings) : GraphicsSystem(settings),
 		m_resized_callback_id(0), m_destroyed_callback_id(0), m_created_callback_id(0),
-		m_sprite_program(BGFX_INVALID_HANDLE)
+		m_sprite_program(BGFX_INVALID_HANDLE),
+		m_figures([this](std::function<void()> block) { execute_block(block); })
 	{
 		LOG_INFO("[BgfxGraphicsSystem] Constructing bgfx graphics system");
 	}
@@ -3266,10 +3267,8 @@ namespace Pakal
 
 	GraphicsSystem::FigureHandle BgfxGraphicsSystem::create_figure(const std::string& modelPath)
 	{
-		const FigureHandle handle = m_nextFigure++;
-		execute_block([this, handle, modelPath]()
+		return m_figures.create([this, modelPath](Figure& figure, FigureClips& clips)
 		{
-			Figure& figure = m_figures[handle];
 			auto model = m_figureModels.find(modelPath);
 			if (model == m_figureModels.end())
 			{
@@ -3277,37 +3276,32 @@ namespace Pakal
 				if (!prototype || !prototype->upload())
 				{
 					LOG_WARNING("[BgfxGraphicsSystem] figure: model not read: %s", modelPath.c_str());
-					return;
+					return false;
 				}
 				model = m_figureModels.emplace(modelPath, std::move(prototype)).first;
 			}
 			figure.mesh = std::make_unique<MeshComponent3D_Bgfx>(this);
 			figure.mesh->share_from(*model->second);
-			std::vector<std::pair<std::string, float>> clips;
 			for (int i = 0; i < figure.mesh->get_animation_count(); ++i)
 				clips.emplace_back(figure.mesh->get_animation_name(i), float(figure.mesh->get_clip_length_seconds(i)));
-			std::lock_guard<std::mutex> lock(m_figureClipsLock);
-			m_figureClips[handle] = std::move(clips);
+			return true;
 		});
-		return handle;
 	}
 
 	void BgfxGraphicsSystem::destroy_figure(FigureHandle figure)
 	{
-		execute_block([this, figure]() { m_figures.erase(figure); });
-		std::lock_guard<std::mutex> lock(m_figureClipsLock);
-		m_figureClips.erase(figure);
+		m_figures.destroy(figure);
 	}
 
 	void BgfxGraphicsSystem::place_figure(FigureHandle figure, float x, float y, float z, float yaw, float scale, float pitch, float roll)
 	{
 		execute_block([this, figure, x, y, z, yaw, scale, pitch, roll]()
 		{
-			auto found = m_figures.find(figure);
-			if (found == m_figures.end() || !found->second.mesh) return;
-			found->second.mesh->set_position(x, y, z);
-			found->second.mesh->set_rotation(pitch, yaw, roll);
-			found->second.mesh->set_scale(scale);
+			Figure* found = m_figures.find(figure);
+			if (!found || !found->mesh) return;
+			found->mesh->set_position(x, y, z);
+			found->mesh->set_rotation(pitch, yaw, roll);
+			found->mesh->set_scale(scale);
 		});
 	}
 
@@ -3315,13 +3309,13 @@ namespace Pakal
 	{
 		execute_block([this, figure, clip, loop, speed]()
 		{
-			auto found = m_figures.find(figure);
-			if (found == m_figures.end() || !found->second.mesh) return;
-			MeshComponent3D_Bgfx& mesh = *found->second.mesh;
+			Figure* found = m_figures.find(figure);
+			if (!found || !found->mesh) return;
+			MeshComponent3D_Bgfx& mesh = *found->mesh;
 			const int index = mesh.find_animation(clip);
 			if (index < 0)
 			{
-				if (found->second.unknownClips.insert(clip).second)
+				if (found->unknownClips.insert(clip).second)
 					LOG_WARNING("[BgfxGraphicsSystem] figure %u: no clip '%s'", figure, clip.c_str());
 				return;
 			}
@@ -3334,8 +3328,8 @@ namespace Pakal
 	{
 		execute_block([this, figure, shown]()
 		{
-			auto found = m_figures.find(figure);
-			if (found != m_figures.end() && found->second.mesh) found->second.mesh->set_visible(shown);
+			Figure* found = m_figures.find(figure);
+			if (found && found->mesh) found->mesh->set_visible(shown);
 		});
 	}
 
@@ -3343,16 +3337,14 @@ namespace Pakal
 	{
 		execute_block([this, figure, r, g, b]()
 		{
-			auto found = m_figures.find(figure);
-			if (found != m_figures.end() && found->second.mesh) found->second.mesh->set_color(r, g, b);
+			Figure* found = m_figures.find(figure);
+			if (found && found->mesh) found->mesh->set_color(r, g, b);
 		});
 	}
 
 	std::vector<std::pair<std::string, float>> BgfxGraphicsSystem::figure_clips(FigureHandle figure) const
 	{
-		std::lock_guard<std::mutex> lock(m_figureClipsLock);
-		auto found = m_figureClips.find(figure);
-		return found == m_figureClips.end() ? std::vector<std::pair<std::string, float>>() : found->second;
+		return m_figures.clips(figure);
 	}
 
 	void BgfxGraphicsSystem::set_stage_camera(const float eye[3], const float look[3], float fovYDegrees)
