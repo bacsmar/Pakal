@@ -4,6 +4,11 @@
 # engine tools that exercise a backend on purpose (a mesh viewer)
 examples/mesh_viewer/main.cpp
 
+# development panels that include imgui as dear-imgui/, which the check missed until 2026-12-02 (they leaked before it
+# caught them: listed, not added)
+game_genres/quests/view/QuestsPanel.cpp
+game_genres/topdown/editor/DevicePanel.cpp
+
 # the TopDown genre
 game_genres/topdown/editor/AssetBrowser.cpp
 game_genres/topdown/editor/AssetBrowser.h
