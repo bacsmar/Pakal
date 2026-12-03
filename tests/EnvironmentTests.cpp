@@ -178,6 +178,20 @@ static void check_shaders(const std::string& folder)
 	check(bgfx::isValid(pbrEnv) && declares(pbrEnv, "s_envMap") && declares(pbrEnv, "u_env") && declares(pbrEnv, "u_pbr"),
 		"fs_pbr_env reads s_envMap, u_env and u_pbr");
 	check(bgfx::isValid(meshEnv) && declares(meshEnv, "s_envMap") && declares(meshEnv, "u_env"), "fs_mesh_env reads s_envMap and u_env");
+	// the local lights the same way: only in the _lights variants. In the plain lit shaders every lit pixel walked their
+	// loop and every draw sent their 24 vec4, in a game with no light too.
+	for (const char* name : { "fs_pbr", "fs_pbr_hex", "fs_pbr_env", "fs_pbr_hex_env", "fs_mesh", "fs_mesh_hex", "fs_mesh_clay",
+		"fs_mesh_env", "fs_mesh_hex_env", "fs_grass" })
+	{
+		const bgfx::ShaderHandle plain = load_shader(folder + "/" + name + ".bin");
+		const bgfx::ShaderHandle lights = load_shader(folder + "/" + name + "_lights.bin");
+		const std::string plainSays = std::string(name) + " reads none of the local lights";
+		const std::string lightsSays = std::string(name) + "_lights reads u_localLights and u_localLightCount";
+		check(bgfx::isValid(plain) && !declares(plain, "u_localLights") && !declares(plain, "u_localLightCount"), plainSays.c_str());
+		check(bgfx::isValid(lights) && declares(lights, "u_localLights") && declares(lights, "u_localLightCount"), lightsSays.c_str());
+		if (bgfx::isValid(plain)) bgfx::destroy(plain);
+		if (bgfx::isValid(lights)) bgfx::destroy(lights);
+	}
 	if (bgfx::isValid(vs) && bgfx::isValid(sky) && bgfx::isValid(filter))
 	{
 		const bgfx::ProgramHandle a = bgfx::createProgram(vs, sky, false);

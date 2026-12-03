@@ -147,7 +147,9 @@ void main()
 	vec3 ambient = ambient_light(v_worldpos, n, u_ambient.rgb, u_ambientGround.rgb);
 	apply_lightmap(v_texcoord1, ambient, visibility);
 	vec3 lit = ambient + u_lightColor.rgb * ndotl * visibility;
+#if PAKAL_LIGHTS
 	lit += local_lights(v_worldpos, n, wrap);   // torches, lanterns, a shot's flash
+#endif
 	// clay lets a little warm, deep light through on its shadow side
 	lit += clay * 0.18 * u_lightColor.rgb * albedo.rgb * (1.0 - ndotl);
 	vec3 color = albedo.rgb * mottle * mix(lit, vec3_splat(1.0), u_material.z);

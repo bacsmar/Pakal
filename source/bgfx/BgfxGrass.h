@@ -35,6 +35,11 @@ namespace Pakal
 		// Every field and GPU resource (before bgfx goes)
 		void destroy();
 		bool available() const { return bgfx::isValid(m_program); }
+		// The grass program with the local lights built in (fs_grass_lights; kept and destroyed with the grass), and whether
+		// this frame has a light: a frame without one draws with the plain program, which carries none of their code
+		void set_lights_program(bgfx::ProgramHandle program);
+		bool has_lights_program() const { return bgfx::isValid(m_lightsProgram); }
+		void set_frame_lights(bool on) { m_frameLights = on; }
 
 		// A field from its description (GraphicsSystem::GrassField); false (logged) when it cannot be made
 		bool add(GraphicsSystem::GrassHandle handle, const GraphicsSystem::GrassField& field);
@@ -81,6 +86,8 @@ namespace Pakal
 		void free_field(Field& field);
 
 		bgfx::ProgramHandle m_program = BGFX_INVALID_HANDLE;
+		bgfx::ProgramHandle m_lightsProgram = BGFX_INVALID_HANDLE;
+		bool m_frameLights = false;
 		uint32_t m_droppedTiles = 0;   // render's, for want of room in the instance buffer
 		bool m_droppedLogged = false;
 		bgfx::UniformHandle m_uField = BGFX_INVALID_HANDLE;   // u_grassField: x, y the rectangle's corner, z, w 1 / its size

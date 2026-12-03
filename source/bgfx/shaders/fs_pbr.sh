@@ -166,7 +166,9 @@ void main()
 	vec3 direct = u_lightColor.rgb * visibility;
 	vec3 color = diffuseColor * (ambient * occlusion + direct * ndl) + direct * specular;
 	// the local lights (torches, lanterns, a shot's flash): their diffuse light, on the occlusion as the ambient
+#if PAKAL_LIGHTS
 	color += diffuseColor * local_lights(v_worldpos, normal, 0.25) * occlusion;
+#endif
 #if PAKAL_REFLECTIONS
 	if (u_env.x > 0.0 && u_uvScroll.z <= 0.0)
 	{
