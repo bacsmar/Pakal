@@ -40,7 +40,7 @@ The rules are data: which models use a proxy, by the start of their name, and th
 - **A game's own loader:** `TopDown::ShadowProxies` (game_genres/topdown/ShadowProxies.h) answers
   `proxy_for(modelFile)`: the proxy's path, or "" when the model has none. Make that model at the same matrix and call
   `LevelRuntime::cast_shadow_through(model, proxy)`. Through that call the game never touches the backend's own switches.
-- **Comparing:** `PAKAL_SHADOW_PROXY=0` turns every proxy off, so each model casts its own shadow again.
+- **Comparing:** a copy of the level whose rules list no `models` casts every model's own shadow again.
 - **Underneath:** `MeshComponent3D_Bgfx::set_shadow_only` and `set_casts_shadow`. A shadow-only model is drawn with
   the cutout depth program, so its quads cast the silhouette, not a rectangle. It is never instanced together with
   ordinary models.

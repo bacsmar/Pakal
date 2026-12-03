@@ -7,7 +7,6 @@
 
 #include "ResourceManager.h"
 
-#include <cstdlib>
 #include <nlohmann/json.hpp>
 
 namespace Pakal::TopDown
@@ -26,8 +25,7 @@ namespace Pakal::TopDown
 
 	std::string ShadowProxies::proxy_for(const std::string& modelFile)
 	{
-		static const bool off = [] { const char* v = std::getenv("PAKAL_SHADOW_PROXY"); return v && std::string(v) == "0"; }();
-		if (off || m_prefixes.empty() || modelFile.empty()) return std::string();
+		if (m_prefixes.empty() || modelFile.empty()) return std::string();
 		const auto cached = m_known.find(modelFile);
 		if (cached != m_known.end()) return cached->second;
 
